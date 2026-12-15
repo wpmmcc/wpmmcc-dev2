@@ -49,4 +49,6 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
 
 另外两个检查是 `windows-portal` 和 `windows-native-ui`。这些运行只用于复验对应检查，不替代 `scope=all` 的六平台结果。
 
+`windows-native-ui` 专项使用仅在此专项构建中开启的 Owner 阶段诊断。报告保留最近 64 条允许的环境动作、阶段和耗时，不收集路径、参数、凭据或操作 ID；不调整排空时限或 L3 确认。
+
 `scope=linux-arm64-portal` 只复验 Linux ARM64 的 Portal：在原生 runner 上运行 Chromium、桌面安装桥与本机 Docker，不下载其他 runner 生成的签名证据，也不替代完整矩阵。

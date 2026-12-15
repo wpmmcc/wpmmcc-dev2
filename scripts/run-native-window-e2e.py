@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import deque
 import hashlib
 import http.server
 import json
 import os
 import pathlib
+import re
 import runpy
 import shutil
 import socketserver
@@ -331,6 +333,28 @@ def run_desktop(cmd: list[str], env: dict[str, str], timeout: int) -> tuple[int 
         return proc.returncode, timed_out
 
 
+def read_env_control_trace(profile_data_dir: pathlib.Path) -> list[dict]:
+    phases = deque(maxlen=64)
+    path = profile_data_dir / "native-env-control.trace"
+    pattern = re.compile(
+        r"([0-9]{1,16}) (Status|Prepare|Up|Down|Logs|Exec) "
+        r"(entered|recipe_loaded|context_start|context_ready|services_ready|status_ready|returned) ([0-9]{1,16})"
+    )
+    try:
+        with path.open(encoding="utf-8", errors="replace") as source:
+            for line in source:
+                match = pattern.fullmatch(line.rstrip("\r\n"))
+                if match:
+                    seq, action, phase, elapsed = match.groups()
+                    phases.append({
+                        "sequence": int(seq), "action": action.lower(), "phase": phase,
+                        "elapsed_ms": int(elapsed),
+                    })
+    except OSError:
+        pass
+    return list(phases)
+
+
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     desktop_name = "wpmmcc-desktop.exe" if os.name == "nt" else "wpmmcc-desktop"
@@ -359,6 +383,10 @@ def main() -> int:
         type=pathlib.Path,
         default=None,
         help="Optional durable path to copy native-window-e2e-report.json for CI artifacts",
+    )
+    parser.add_argument(
+        "--trace-env-control", action="store_true",
+        help="Collect phase timings from the diagnostic build of the Owner CLI",
     )
     parser.add_argument(
         "--cli-bin",
@@ -438,6 +466,8 @@ def main() -> int:
             env["WPMMCC_UPDATER_PUBKEY"] = format_ephemeral_minisign_updater_pubkey(registry_pubkey)
             env["WPMMCC_E2E_HELPER_URL"] = helper_url
             env["WPMMCC_E2E_REGISTRY_PUBKEY"] = registry_pubkey
+            if args.trace_env_control:
+                env["WPMMCC_NATIVE_E2E_ENV_TRACE"] = "1"
             existing_no_proxy = env.get("NO_PROXY") or env.get("no_proxy") or ""
             no_proxy_parts = [p.strip() for p in existing_no_proxy.split(",") if p.strip()]
             for item in ("127.0.0.1", "localhost"):
@@ -466,6 +496,9 @@ def main() -> int:
             print(f"[INFO] Desktop exit code: {returncode}", flush=True)
             print(f"[INFO] Mock helper requests: {helper_hits}", flush=True)
 
+            trace = read_env_control_trace(profile_data_dir) if args.trace_env_control else []
+            if args.trace_env_control:
+                print(f"[INFO] Owner environment phases: {json.dumps(trace)}", flush=True)
             try:
                 report = json.loads(report_path.read_text(encoding="utf-8"))
             except FileNotFoundError:
@@ -477,6 +510,8 @@ def main() -> int:
             if not isinstance(report, dict):
                 print(f"[FAIL] Report JSON at {report_path} is not an object", file=sys.stderr)
                 return 1
+            if args.trace_env_control:
+                report["env_control_trace"] = trace
 
             print("[INFO] Native WebView E2E Report:")
             print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -629,6 +664,12 @@ def main() -> int:
                     f"updater_check={updater_check}",
                 ),
             ]
+            if args.trace_env_control:
+                checks.append((
+                    "Owner diagnostic recorded completed service status",
+                    any(row["action"] == "status" and row["phase"] == "status_ready" for row in trace),
+                    f"tracked_phases={len(trace)}",
+                ))
 
             print("\n=== Native Tauri Window E2E Check Summary ===")
             all_passed = True

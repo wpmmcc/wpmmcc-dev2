@@ -4,6 +4,8 @@
 pub mod daemon;
 mod fit_engine;
 mod host_admission;
+#[cfg(feature = "native-e2e-diagnostics")]
+mod native_e2e_diagnostics;
 mod official_skills;
 pub mod recovery_cta;
 pub mod owner;
@@ -7937,6 +7939,8 @@ impl CommandBus {
         operation_id: Option<&str>,
         cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<(serde_json::Value, Vec<AdvisoryWarning>), CommandError> {
+        #[cfg(feature = "native-e2e-diagnostics")]
+        let diagnostic = native_e2e_diagnostics::EnvTrace::new(&self.profile.data_dir, action);
         if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
             return Err(cancelled_cmd_err("环境操作已取消"));
         }
@@ -7946,6 +7950,8 @@ impl CommandBus {
             hint: "请检查 workspace.toml 的语法、schema_version、provider 与服务字段。".to_string(),
             retryable: false,
         })?;
+        #[cfg(feature = "native-e2e-diagnostics")]
+        diagnostic.mark("recipe_loaded");
 
         let target_trimmed = target_service
             .as_deref()
@@ -8073,6 +8079,8 @@ impl CommandBus {
 
         // The UI can have a status/Log request queued when unindex completes. It may
         // observe the retained directory, but cannot recreate its bindings or leases.
+        #[cfg(feature = "native-e2e-diagnostics")]
+        diagnostic.mark("context_start");
         let register_environment = matches!(action, EnvAction::Up | EnvAction::Prepare | EnvAction::Exec)
             || self.index.get_project(&project.project_id).map_err(pm_err_to_cmd_err)?.is_some();
         let mut ctx = self.build_env_context(
@@ -8082,11 +8090,17 @@ impl CommandBus {
             target_trimmed.filter(|raw| !raw.eq_ignore_ascii_case("all")),
             register_environment,
         )?;
+        #[cfg(feature = "native-e2e-diagnostics")]
+        diagnostic.mark("context_ready");
 
         match action {
             EnvAction::Status => {
                 let services = self.orchestrator.status(&ctx, &recipe).await;
+                #[cfg(feature = "native-e2e-diagnostics")]
+                diagnostic.mark("services_ready");
                 let preview_telemetry = self.get_project_preview_telemetry_summary(root, 20).await;
+                #[cfg(feature = "native-e2e-diagnostics")]
+                diagnostic.mark("status_ready");
                 Ok((
                     serde_json::json!({
                         "project_id": project.project_id,

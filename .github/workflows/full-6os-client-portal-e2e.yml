@@ -434,14 +434,16 @@ jobs:
 
       - name: Build native WebView harness
         if: inputs.scope == 'windows-native-ui'
-        run: cargo build --locked --target ${{ matrix.target }} -p wpmmcc-app-cli -p wpmmcc-desktop --features wpmmcc-desktop/ui-e2e
+        run: >-
+          cargo build --locked --target ${{ matrix.target }} -p wpmmcc-app-cli -p wpmmcc-desktop
+          --features wpmmcc-desktop/ui-e2e,wpmmcc-app-cli/native-e2e-diagnostics
       - name: Verify native WebView
         if: inputs.scope == 'windows-native-ui'
         run: |
           $bin = "target/${{ matrix.target }}/debug"
           python scripts/run-native-window-e2e.py --binary "$bin/wpmmcc-desktop.exe" `
             --cli-bin "$bin/wpmmcc-dev.exe" --profile "recheck-native-${{ matrix.name }}" `
-            --timeout 240 --report-copy "docs/recheck-native-${{ matrix.name }}.json"
+            --timeout 240 --trace-env-control --report-copy "docs/recheck-native-${{ matrix.name }}.json"
       - name: Upload native WebView report
         if: always() && inputs.scope == 'windows-native-ui'
         uses: actions/upload-artifact@v4
