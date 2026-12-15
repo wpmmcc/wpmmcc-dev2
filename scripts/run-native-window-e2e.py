@@ -171,6 +171,10 @@ def build_mock_helper_server() -> tuple[socketserver.TCPServer, int, list[str], 
                             "signature": MOCK_SIGNATURE,
                             "url": f"http://127.0.0.1:{port}/mock.tar.gz",
                         },
+                        "windows-aarch64": {
+                            "signature": MOCK_SIGNATURE,
+                            "url": f"http://127.0.0.1:{port}/mock.tar.gz",
+                        },
                     },
                 }
                 body = json.dumps(manifest).encode("utf-8")
@@ -299,6 +303,34 @@ def safe_cleanup_path(path: pathlib.Path, allowed_markers: tuple[str, ...]) -> N
     shutil.rmtree(resolved, ignore_errors=True)
 
 
+def run_desktop(cmd: list[str], env: dict[str, str], timeout: int) -> tuple[int | None, bool]:
+    # Windows pipe readers can outlive the desktop if a WebView descendant inherits
+    # a write handle. A regular file lets us wait for the desktop, not for pipe EOF.
+    with tempfile.TemporaryFile() as output:
+        proc = subprocess.Popen(
+            cmd, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+        )
+        print(f"[INFO] Desktop PID {proc.pid}; deadline: {timeout}s", flush=True)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            print(f"[FAIL] Desktop PID {proc.pid} exceeded {timeout}s; terminating", file=sys.stderr, flush=True)
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"[WARN] Could not terminate desktop PID {proc.pid}: {exc}", file=sys.stderr, flush=True)
+
+        size = os.fstat(output.fileno()).st_size
+        output.seek(0)
+        log = output.read(size).decode("utf-8", errors="replace").strip()
+        if log:
+            print(f"[INFO] Desktop output:\n{log}", flush=True)
+        return proc.returncode, timed_out
+
+
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     desktop_name = "wpmmcc-desktop.exe" if os.name == "nt" else "wpmmcc-desktop"
@@ -339,6 +371,8 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
 
     binary_path: pathlib.Path = args.binary.expanduser().resolve()
     if not binary_path.is_file():
@@ -422,27 +456,28 @@ def main() -> int:
             ]
             print(f"[INFO] Launching native Tauri window E2E: {' '.join(cmd)}")
             print(f"[INFO] Mock helper base URL: {helper_url}")
-            print(f"[INFO] Mock updater endpoint: {updater_url}")
+            print(f"[INFO] Mock updater endpoint: {updater_url}", flush=True)
 
-            proc = subprocess.run(
-                cmd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=args.timeout,
-            )
+            try:
+                returncode, timed_out = run_desktop(cmd, env, args.timeout)
+            except OSError as exc:
+                print(f"[FAIL] Could not run native desktop: {exc}", file=sys.stderr)
+                return 1
+            print(f"[INFO] Desktop exit code: {returncode}", flush=True)
+            print(f"[INFO] Mock helper requests: {helper_hits}", flush=True)
 
-            print(f"[INFO] Process exited with code: {proc.returncode}")
-            if proc.stdout.strip():
-                print(f"[INFO] stdout:\n{proc.stdout.strip()}")
-            if proc.stderr.strip():
-                print(f"[INFO] stderr:\n{proc.stderr.strip()}")
-
-            if not report_path.is_file():
+            try:
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
                 print(f"[FAIL] Report JSON was not created at {report_path}", file=sys.stderr)
                 return 1
+            except (OSError, ValueError) as exc:
+                print(f"[FAIL] Could not read report JSON at {report_path}: {exc}", file=sys.stderr)
+                return 1
+            if not isinstance(report, dict):
+                print(f"[FAIL] Report JSON at {report_path} is not an object", file=sys.stderr)
+                return 1
 
-            report: dict[str, Any] = json.loads(report_path.read_text(encoding="utf-8"))
             print("[INFO] Native WebView E2E Report:")
             print(json.dumps(report, indent=2, ensure_ascii=False))
             if args.report_copy is not None:
@@ -477,7 +512,8 @@ def main() -> int:
             updater_check = report.get("updater_check") or {}
 
             checks: list[tuple[str, bool, str]] = [
-                ("exit_code == 0", proc.returncode == 0, f"exit_code={proc.returncode}"),
+                ("exited before deadline", not timed_out, f"timeout={args.timeout}s"),
+                ("exit_code == 0", returncode == 0, f"exit_code={returncode}"),
                 ("report.ok == True", report.get("ok") is True, f"ok={report.get('ok')}, error={report.get('error')}"),
                 (
                     "is_tauri_runtime == True",

@@ -39,3 +39,12 @@ Linux x64/ARM64 在本机用 Docker 生成 L-C 签名证据，并强制执行 be
 ```bash
 gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 --ref main
 ```
+
+单个 Windows 检查修复后，可独立派发两种 Windows 架构，不会取消正在运行的完整矩阵。例如：
+
+```bash
+gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
+  --ref ci/full-six-platform-no-skip -f scope=windows-fit-skills
+```
+
+另外两个检查是 `windows-portal` 和 `windows-native-ui`。这些运行只用于复验对应检查，不替代 `scope=all` 的六平台结果。

@@ -9,16 +9,27 @@ name: Full 6-OS Client + Portal Deep E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Run the full matrix or recheck one Windows gate (x64 and ARM64)"
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-fit-skills
+          - windows-portal
+          - windows-native-ui
   schedule:
     - cron: "30 4 * * *"
 
 concurrency:
-  group: full-6os-client-portal-${{ github.ref }}
+  group: full-6os-client-portal-${{ github.ref }}-${{ inputs.scope || 'all' }}
   cancel-in-progress: true
 
 jobs:
   portal-validation-fixtures:
     name: Generate real Docker validation fixtures
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'windows-portal'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -51,6 +62,7 @@ jobs:
 
   client-portal-6os:
     needs: portal-validation-fixtures
+    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
     name: ${{ matrix.name }} client+portal
     permissions:
       contents: read
@@ -268,6 +280,8 @@ jobs:
           path: ${{ runner.temp }}/portal-validation-fixtures
 
       - name: Unified client + in-runner portal deep E2E
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           UI_BIN="target/${{ matrix.target }}/debug/wpmmcc-desktop"
@@ -288,6 +302,7 @@ jobs:
           fi
 
       - name: Beginner workflow on packed CLI
+        if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         run: |
           CONTAINERS=--no-containers
           if [[ "${{ runner.os }}" == "Linux" ]]; then
@@ -310,6 +325,126 @@ jobs:
             target/${{ matrix.target }}/release/bundle/
           if-no-files-found: warn
           retention-days: 14
+
+  windows-recheck:
+    name: ${{ matrix.name }} ${{ inputs.scope }} recheck
+    needs: portal-validation-fixtures
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.scope != 'all' &&
+      (inputs.scope != 'windows-portal' || needs.portal-validation-fixtures.result == 'success')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: win-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: win-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      WPMMCC_SECRET_BACKEND: file
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - name: Require a supported Windows check
+        env:
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          if ($env:SCOPE -notin @('windows-fit-skills', 'windows-portal', 'windows-native-ui')) {
+            throw "Unsupported Windows recheck scope"
+          }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build Fit and Skills CLI
+        if: inputs.scope == 'windows-fit-skills'
+        run: cargo build --locked --target ${{ matrix.target }} -p wpmmcc-app-cli
+      - name: Verify Fit and Skills
+        if: inputs.scope == 'windows-fit-skills'
+        run: python scripts/verify-core-product-gaps-e2e.py --bin-dir target/${{ matrix.target }}/debug
+
+      - uses: pnpm/action-setup@v4
+        if: inputs.scope != 'windows-fit-skills'
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        if: inputs.scope != 'windows-fit-skills'
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Build desktop frontend
+        if: inputs.scope != 'windows-fit-skills'
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter wpmmcc-desktop build
+
+      - name: Install Chrome for Portal CDP (x64)
+        if: inputs.scope == 'windows-portal' && matrix.name == 'win-x64'
+        id: recheck-chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+      - name: Get this run's signed Docker evidence
+        if: inputs.scope == 'windows-portal'
+        uses: actions/download-artifact@v4
+        with:
+          name: portal-validation-fixtures
+          path: ${{ runner.temp }}/portal-validation-fixtures
+      - name: Build and verify Portal in the native browser
+        if: inputs.scope == 'windows-portal'
+        env:
+          CHROME_X64: ${{ steps.recheck-chrome.outputs.chrome-path }}
+        run: |
+          pnpm --filter wpmmcc-web-portal build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --target ${{ matrix.target }} -p wpmmcc-app-cli -p wpmmcc-cloud-api -p wpmmcc-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $browser = $env:CHROME_X64
+          if ("${{ matrix.name }}" -eq "win-arm64") {
+            $browser = @(
+              "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+              "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+              "$env:LOCALAPPDATA\Microsoft\Edge\Application\msedge.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $browser -or -not (Test-Path $browser)) { throw "Required native CDP browser not found" }
+          python scripts/run-web-portal-browser-e2e.py --target-dir target/${{ matrix.target }}/debug `
+            --validation-fixtures "$env:RUNNER_TEMP/portal-validation-fixtures" --chrome-bin "$browser"
+
+      - name: Build native WebView harness
+        if: inputs.scope == 'windows-native-ui'
+        run: cargo build --locked --target ${{ matrix.target }} -p wpmmcc-app-cli -p wpmmcc-desktop --features wpmmcc-desktop/ui-e2e
+      - name: Verify native WebView
+        if: inputs.scope == 'windows-native-ui'
+        run: |
+          $bin = "target/${{ matrix.target }}/debug"
+          python scripts/run-native-window-e2e.py --binary "$bin/wpmmcc-desktop.exe" `
+            --cli-bin "$bin/wpmmcc-dev.exe" --profile "recheck-native-${{ matrix.name }}" `
+            --timeout 240 --report-copy "docs/recheck-native-${{ matrix.name }}.json"
+      - name: Upload native WebView report
+        if: always() && inputs.scope == 'windows-native-ui'
+        uses: actions/upload-artifact@v4
+        with:
+          name: recheck-native-${{ matrix.name }}
+          path: docs/recheck-native-${{ matrix.name }}.json
+          retention-days: 7
 
   summarize:
     name: Confirm 6/6 client+portal green
