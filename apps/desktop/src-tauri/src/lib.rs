@@ -4109,6 +4109,22 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     error: null,
   };
 
+  const waitForProjectIdle = async (projectDir, action) => {
+    const deadline = Date.now() + 25000;
+    const observed = new Set();
+    let idleSamples = 0;
+    const activity = report.project_drain_activity ??= {};
+    while (Date.now() < deadline) {
+      const ops = await invoke("list_operations", { projectDir, activeOnly: true });
+      for (const op of ops) observed.add(`${op.command_id}:${op.state}`);
+      activity[action] = Array.from(observed).slice(0, 20);
+      idleSamples = ops.length === 0 ? idleSamples + 1 : 0;
+      if (idleSamples === 2) return;
+      await sleep(100);
+    }
+    throw new Error(`Project did not become idle before ${action}: ${activity[action].join(", ")}`);
+  };
+
   try {
     if (!isTauriRuntime) {
       throw new Error("window.__TAURI_INTERNALS__.invoke is unavailable");
@@ -4599,7 +4615,7 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     createIssueBtn.click();
     const issueNoticeShown = await waitUntil(
-      () => (document.querySelector("main")?.innerText || "").includes("一键生成 Issue"),
+      () => (document.querySelector("main")?.innerText || "").includes("已携带脱敏现场日志一键生成 Issue"),
       5000,
       100
     );
@@ -4609,9 +4625,16 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     const stopProxyBtn = Array.from(previewSection.querySelectorAll("button")).find((b) =>
       (b.textContent || "").includes("停止代理")
     );
-    if (stopProxyBtn) {
-      stopProxyBtn.click();
-      await sleep(120);
+    if (!stopProxyBtn) {
+      throw new Error("TestingTab stop preview proxy button not found");
+    }
+    stopProxyBtn.click();
+    const proxyStopped = await waitUntil(() =>
+      Array.from(previewSection.querySelectorAll("button")).some((b) =>
+        (b.textContent || "").includes("启动本地反代")
+      ), 10000);
+    if (!proxyStopped) {
+      throw new Error("Preview proxy did not stop");
     }
 
     // 8. Deep Interactive Flow #2: WorkspaceSafetyTab Checkpoint + ConfirmL3Modal Cancel & Confirm
@@ -4697,6 +4720,7 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     if (!confirmL3Btn) {
       throw new Error("ConfirmL3Modal confirm button not found");
     }
+    await waitForProjectIdle(createdDir, "checkpoint restore");
     confirmL3Btn.click();
     const restoredFeedback = await waitUntil(() => {
       if (document.querySelector('[role="dialog"]')) return null;
@@ -4939,6 +4963,7 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     if (!deleteConfirmBtn) {
       throw new Error("project-delete-confirm-btn not found");
     }
+    await waitForProjectIdle(createdDir, "safe project removal");
     deleteConfirmBtn.click();
 
     const deleteState = () => {
