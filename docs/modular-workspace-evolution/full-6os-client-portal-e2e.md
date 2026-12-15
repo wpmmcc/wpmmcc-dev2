@@ -4,19 +4,19 @@
 |---|---|
 | Workflow | `.github/workflows/full-6os-client-portal-e2e.yml` |
 | Orchestrator | `scripts/run-6os-client-portal-deep.py` |
-| 触发 | `workflow_dispatch`（dev2 不启用定时任务，也不随提交自动运行其他测试流程） |
+| 触发 | `workflow_dispatch`；默认分支每日 04:30 UTC |
 | 边界 | **不含**生产签名/真实支付/公网 NAT |
 
 ## 六个 Runner（与发包矩阵对齐）
 
 | name | runs-on | 客户端打包 | 同机官网 | 客户端深入 |
 |---|---|---|---|---|
-| win-x64 | `windows-latest` | NSIS verify bundle | Chrome CDP + cloud-api + dist | smoke + Fit/Skills + beginner |
-| win-arm64 | `windows-11-arm` | NSIS | portal 静态构建，跳过 CDP | 同上 |
-| darwin-x64 | `macos-15-intel` | macOS bundle | 同上 | + **native ui-e2e 窗口** |
-| darwin-arm64 | `macos-latest` | macOS bundle | portal 静态构建，跳过 CDP | + **native ui-e2e 窗口** |
-| linux-x64 | `ubuntu-22.04` | `.deb` | Chromium CDP + Xvfb | smoke + Fit/Skills + beginner |
-| linux-arm64 | `ubuntu-24.04-arm` | `.deb` | portal 静态构建，跳过 CDP | 同上 |
+| win-x64 | `windows-latest` | NSIS verify bundle | Chrome CDP | WebView2 |
+| win-arm64 | `windows-11-arm` | NSIS | Edge CDP | WebView2 |
+| darwin-x64 | `macos-15-intel` | `.app` + `.dmg` | Chrome CDP | WKWebView |
+| darwin-arm64 | `macos-latest` | `.app` + `.dmg` | Chrome CDP | WKWebView |
+| linux-x64 | `ubuntu-22.04` | `.deb` | Chrome CDP | WebKitGTK + Xvfb |
+| linux-arm64 | `ubuntu-24.04-arm` | `.deb` | Chromium CDP | WebKitGTK + Xvfb |
 
 ## 同机「官网 ↔ 客户端」模型
 
@@ -25,8 +25,12 @@
 1. `pnpm` 构建 `wpmmcc-desktop` + `wpmmcc-web-portal/dist`
 2. `cargo build --release --target <triple>`：CLI / MCP / cloud-api / desktop
 3. `stage-sidecars` + `tauri build`（`tauri.verify.conf.json`，无签名草稿包）
-4. 本机起 cloud-api + 静态 portal，Chrome/Chromium CDP 全表面
-5. 桌面 `--smoke-test` + gaps（Fit/Skills）+ beginner；macOS 另跑 `run-native-window-e2e.py`（`--features ui-e2e`）
+4. 本机启动 cloud-api + 静态 portal，运行完整的真实浏览器 CDP 测试
+5. 本机运行桌面 `--smoke-test`、Fit/Skills（含恢复分类及演示测试）、原生窗口 `ui-e2e` 和 beginner
+
+Portal 与原生窗口都是六平台硬门禁。缺浏览器、缺 `ui-e2e` 二进制、缺证据、进程超时或断言失败都不能算通过。失败时检查对应 job 的日志和 `6os-client-portal-<platform>` 报告。
+
+Linux x64/ARM64 在本机用 Docker 生成 L-C 签名证据，并强制执行 beginner 的 `D-CONTAINER` 真实交付启动。Windows/macOS 托管 runner 没有可依赖的本机 Linux Docker：浏览器和桌面仍在本机实跑完整 Portal 断言，使用同一 workflow 预检 job 输出的真实 Docker 包及签名证据（只传公开验签材料，不传私钥）。报告以 `validation_source` 区分两种来源。Windows/macOS 上的 beginner 仍只验证离线交付，不计入本机容器启动覆盖；要补齐这一项，需要提供各平台带 Docker 的自托管 runner。
 
 未签名阶段 portal 下载区继续诚实 `available:false`；签名安装包 ↔ manifest 仍由 **Release 6-Platform（tag）** 负责。
 

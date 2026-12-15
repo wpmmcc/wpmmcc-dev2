@@ -3,19 +3,54 @@ name: Full 6-OS Client + Portal Deep E2E
 # Every matrix cell is a native GitHub runner that:
 #   1) builds & packs the desktop client for that OS/arch,
 #   2) builds/serves the web portal + cloud-api on the same runner,
-#   3) deep-tests client smoke / Fit-Skills / portal CDP / (macOS) native UI.
+#   3) deep-tests client smoke / Fit-Skills / portal CDP / native UI.
 #
 # Production signing / real payments / public NAT remain outside this gate.
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "30 4 * * *"
 
 concurrency:
   group: full-6os-client-portal-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  portal-validation-fixtures:
+    name: Generate real Docker validation fixtures
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build validation CLI
+        run: cargo build --locked -p wpmmcc-app-cli
+      - name: Run real Docker L-C validation and export signed fixtures
+        run: |
+          docker info --format '{{.OSType}}'
+          docker compose version
+          python scripts/run-web-portal-browser-e2e.py \
+            --target-dir target/debug \
+            --export-validation-fixtures "$RUNNER_TEMP/portal-validation-fixtures"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-validation-fixtures
+          path: ${{ runner.temp }}/portal-validation-fixtures
+          if-no-files-found: error
+          retention-days: 3
+
   client-portal-6os:
+    needs: portal-validation-fixtures
     name: ${{ matrix.name }} client+portal
     permissions:
       contents: read
@@ -36,13 +71,12 @@ jobs:
           - name: darwin-x64
             os: macos-15-intel
             target: x86_64-apple-darwin
-            # Skip DMG: hdiutil "Resource busy" flakes on GitHub macOS runners; .app is enough for verify.
-            tauri_args: --target x86_64-apple-darwin --bundles app
+            tauri_args: --target x86_64-apple-darwin --bundles app,dmg
             platform: darwin-x64
           - name: darwin-arm64
             os: macos-latest
             target: aarch64-apple-darwin
-            tauri_args: --target aarch64-apple-darwin --bundles app
+            tauri_args: --target aarch64-apple-darwin --bundles app,dmg
             platform: darwin-arm64
           - name: linux-x64
             os: ubuntu-22.04
@@ -97,7 +131,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            pkg-config libdbus-1-dev zstd xvfb
+            pkg-config libdbus-1-dev zstd xvfb xauth
 
       # apt chromium is unreliable on GH Ubuntu images; use setup-chrome on x64 only.
       - name: Install Chrome (Linux x64)
@@ -117,6 +151,16 @@ jobs:
           test -n "${BIN}" && test -x "${BIN}"
           echo "WPMMCC_CHROME_BIN=${BIN}" >> "$GITHUB_ENV"
           echo "Chrome: ${BIN}"
+
+      - name: Install Chromium (Linux ARM64)
+        if: matrix.platform == 'linux-arm64'
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/playwright-browsers"
+          npx --yes playwright@1.58.2 install --with-deps chromium
+          BIN="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome -print -quit)"
+          test -n "$BIN" && test -x "$BIN"
+          echo "WPMMCC_CHROME_BIN=$BIN" >> "$GITHUB_ENV"
 
       - name: Ensure zstd on macOS
         if: runner.os == 'macOS'
@@ -175,9 +219,8 @@ jobs:
           -p wpmmcc-app-cli -p wpmmcc-app-mcp -p wpmmcc-cloud-api -p wpmmcc-desktop
 
       - name: Build Desktop ui-e2e binary (deep UI harness)
-        # Debug+ui-e2e stays on host triple for native-window; packaging uses release strip.
-        if: runner.os == 'macOS'
-        run: cargo build -p wpmmcc-desktop --features ui-e2e
+        # The packaged release build must not contain test hooks.
+        run: cargo build --locked --target ${{ matrix.target }} -p wpmmcc-desktop --features ui-e2e
 
       - name: Stage sidecars for Tauri pack
         run: python scripts/stage-sidecars.py --target ${{ matrix.target }} --profile release
@@ -217,42 +260,42 @@ jobs:
       - name: PLAT-01..07 on this native runner
         run: python scripts/verify-6platform-runner.py --bin-dir ${{ steps.bins.outputs.dir }}
 
+      - name: Get this run's signed Docker evidence
+        if: runner.os != 'Linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: portal-validation-fixtures
+          path: ${{ runner.temp }}/portal-validation-fixtures
+
       - name: Unified client + in-runner portal deep E2E
-        shell: bash
         run: |
           set -euo pipefail
-          BIN_DIR="${{ steps.bins.outputs.dir }}"
-          EXTRA=()
-          if [[ "${{ runner.os }}" == "macOS" ]]; then
-            UI_BIN="target/debug/wpmmcc-desktop"
-            test -x "$UI_BIN"
-            EXTRA+=(--desktop-ui-e2e "$UI_BIN")
+          UI_BIN="target/${{ matrix.target }}/debug/wpmmcc-desktop"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            UI_BIN+=.exe
           fi
+          CMD=(python scripts/run-6os-client-portal-deep.py
+            --bin-dir "${{ steps.bins.outputs.dir }}"
+            --dist-dir apps/web-portal/dist
+            --platform "${{ matrix.platform }}"
+            --desktop-ui-e2e "$UI_BIN"
+            --report "docs/local-6os-client-portal-${{ matrix.platform }}.json")
           if [[ "${{ runner.os }}" == "Linux" ]]; then
-            # Headless display for any GTK/WebKit side effects during smoke.
-            export DISPLAY="${DISPLAY:-:99}"
-            if ! pgrep -a Xvfb >/dev/null 2>&1; then
-              Xvfb :99 -screen 0 1280x1024x24 >/tmp/xvfb.log 2>&1 &
-              sleep 1
-            fi
+            xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- "${CMD[@]}"
+          else
+            CMD+=(--validation-fixtures "$RUNNER_TEMP/portal-validation-fixtures")
+            "${CMD[@]}"
           fi
-          # Portal CDP is hard-required on x64; ARM runners keep pack/smoke/gaps
-          # (GH-hosted Chromium/Edge CDP on ARM is unstable — see orchestrator SKIP).
-          case "${{ matrix.platform }}" in
-            *-arm64) export WPMMCC_SKIP_PORTAL_CDP=1 ;;
-          esac
-          python scripts/run-6os-client-portal-deep.py \
-            --bin-dir "$BIN_DIR" \
-            --dist-dir apps/web-portal/dist \
-            --platform "${{ matrix.platform }}" \
-            --report "docs/local-6os-client-portal-${{ matrix.platform }}.json" \
-            "${EXTRA[@]}"
 
-      - name: Beginner workflow (containerless) on packed CLI
+      - name: Beginner workflow on packed CLI
         run: |
+          CONTAINERS=--no-containers
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            CONTAINERS=--with-containers
+          fi
           python scripts/verify-beginner-workflow-e2e.py \
             --bin-dir ${{ steps.bins.outputs.dir }} \
-            --no-containers \
+            "$CONTAINERS" \
             --profile "6os-beginner-${{ matrix.platform }}"
 
       - name: Upload pack + deep reports
@@ -274,4 +317,4 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: All matrix cells passed
-        run: echo "Full 6-OS client packaging + in-runner portal deep E2E passed."
+        run: echo "All six runners passed packaging, Fit/Skills, native WebView and Portal CDP."

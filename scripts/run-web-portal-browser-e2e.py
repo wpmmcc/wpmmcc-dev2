@@ -41,6 +41,7 @@ import mimetypes
 import os
 import re
 import runpy
+import secrets
 import shutil
 import socket
 import struct
@@ -63,6 +64,13 @@ ATTESTATION = runpy.run_path(str(ROOT / "scripts/validation_attestation_fixture.
 
 ADMIN_SECRET = "portal-e2e-admin"
 ADMIN_TOTP_SECRET = "JBSWY3DPEHPK3PXP"
+VALIDATION_FIXTURES = (
+    ("portal-e2e-rag", "Portal E2E Paid Kit", "ai-llm", "1.0.0", "env_live"),
+    ("portal-e2e-rag", "Portal E2E Paid Kit", "ai-llm", "1.1.0", "env_live"),
+    ("portal-e2e-community", "Portal E2E Community", "script", "1.0.0", "instantiate"),
+    ("official-portal-e2e-web", "Official Portal E2E Web Starter", "web", "1.0.0", "env_live"),
+    ("official-portal-e2e-web", "Official Portal E2E Web Starter", "web", "1.1.0", "env_live"),
+)
 BOOTSTRAP_ADMIN_ACTOR = "bootstrap:root-admin"
 BILLING_HMAC_SECRET = "portal-e2e-billing"
 
@@ -792,10 +800,11 @@ class PortalBrowserE2E:
         keep_temp: bool = False,
         verbose: bool = False,
         fixture_database_url: str | None = None,
+        validation_fixtures: Path | None = None,
     ) -> None:
         self.target_dir = target_dir.resolve()
         self.dist_dir = dist_dir.resolve()
-        self.chrome_bin = find_chrome_binary(chrome_bin)
+        self.chrome_bin = chrome_bin
         self.keep_temp = keep_temp
         self.verbose = verbose
         self.fixture_database_url = fixture_database_url
@@ -806,11 +815,17 @@ class PortalBrowserE2E:
 
         ext = ".exe" if os.name == "nt" else ""
         self.cloud_bin = self.target_dir / f"wpmmcc-cloud-api{ext}"
-        if not self.cloud_bin.is_file():
-            raise FileNotFoundError(
-                f"Compiled wpmmcc-cloud-api binary missing: {self.cloud_bin} "
-                "(build with `cargo build -p wpmmcc-cloud-api`)"
-            )
+        self.validation_fixtures = validation_fixtures.resolve() if validation_fixtures else None
+        self.negative_attestations: dict[str, Any] = {}
+        if self.validation_fixtures:
+            manifest = json.loads((self.validation_fixtures / "manifest.json").read_text(encoding="utf-8"))
+            self.validation_public = base64.b64decode(manifest["public_key_b64"], validate=True)
+            if len(self.validation_public) != 32:
+                raise ValueError("Invalid fixture Ed25519 public key")
+            self.negative_attestations = manifest["negative_attestations"]
+            self.validation_seed = self.validation_pkcs8 = None
+        else:
+            self.validation_seed, self.validation_pkcs8, self.validation_public = ATTESTATION["generate_keypair"]()
 
         self.tmp_root = Path(tempfile.mkdtemp(prefix="wpmmcc-portal-browser-e2e-"))
         self.cloud_data_dir = self.tmp_root / "cloud-data"
@@ -818,7 +833,7 @@ class PortalBrowserE2E:
         self.cloud_data_dir.mkdir(parents=True, exist_ok=True)
         self.chrome_profile_dir.mkdir(parents=True, exist_ok=True)
 
-        self.spa_server = StaticSpaServer(self.dist_dir, verbose=verbose)
+        self.spa_server: StaticSpaServer | None = None
         self.cloud_port = reserve_loopback_port()
         self.cloud_url = f"http://127.0.0.1:{self.cloud_port}"
         self.cdp_port = reserve_loopback_port()
@@ -829,7 +844,6 @@ class PortalBrowserE2E:
         self.collab_order_id: str | None = None
         self.restore_topup_order_id: str | None = None
         self.checks_passed = 0
-        self.validation_seed, self.validation_pkcs8, self.validation_public = ATTESTATION["generate_keypair"]()
 
     def assert_true(self, cond: bool, msg: str) -> None:
         if not cond:
@@ -840,11 +854,19 @@ class PortalBrowserE2E:
         log(f"  [PASS #{self.checks_passed:02d}] {label}")
 
     def start(self) -> None:
+        if not self.cloud_bin.is_file():
+            raise FileNotFoundError(
+                f"Compiled wpmmcc-cloud-api binary missing: {self.cloud_bin} "
+                "(build with `cargo build -p wpmmcc-cloud-api`)"
+            )
+
+        self.chrome_bin = find_chrome_binary(self.chrome_bin)
         log(f"Using Chrome binary: {self.chrome_bin}")
         log(f"Using cloud-api binary: {self.cloud_bin}")
         log(f"Serving static SPA from: {self.dist_dir}")
 
         # 1. Start Static SPA Server
+        self.spa_server = StaticSpaServer(self.dist_dir, verbose=self.verbose)
         self.spa_server.start()
         log(f"Static SPA server listening at {self.spa_server.base_url}")
 
@@ -981,7 +1003,13 @@ class PortalBrowserE2E:
     def _validation_fixture(
         self, slug: str, name: str, profile: str, version: str, level: str
     ) -> tuple[Path, Path]:
-        """Pack and validate an actual fixture via the CLI and an isolated Owner."""
+        """Return verified CLI artifacts, generated locally or by this run's Docker job."""
+        if self.validation_fixtures:
+            directory = self.validation_fixtures / f"{slug}-{version}"
+            package, evidence = directory / f"{slug}.tplpkg", directory / "validation.json"
+            self._verify_fixture(package, evidence, slug, version, level)
+            return package, evidence
+
         ext = ".exe" if os.name == "nt" else ""
         cli = self.target_dir / f"wpmmcc-dev{ext}"
         root = self.tmp_root / f"{slug}-{version}"
@@ -1037,15 +1065,9 @@ class PortalBrowserE2E:
                      "--id", slug, "--name", name, "--version", version)
             report = cli_call("template", "validate", "--file", str(package), "--level", level,
                               "--bundle-out", str(evidence))
-            bundle = json.loads(evidence.read_text(encoding="utf-8"))
-            assert report["passed"] and bundle["level"] == level, report.get("errors")
-            assert bundle["package_sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
-            if level == "env_live":
-                assert bundle["host"]["engine"] == "docker", bundle["host"]
-                assert ATTESTATION["verify_bundle"](bundle, self.validation_public), "invalid Owner attestation"
-                assert [row["service_id"] for row in bundle["smoke_results"] if row["passed"]] == ["nginx"]
-                assert bundle["smoke_results"][0].get("image_digest")
-            else:
+            assert report["passed"], report.get("errors")
+            self._verify_fixture(package, evidence, slug, version, level)
+            if level == "instantiate":
                 denied = cli_call("template", "validate", "--file", str(package),
                                   "--level", "env_live")
                 assert not denied["passed"] and any(
@@ -1056,6 +1078,44 @@ class PortalBrowserE2E:
         finally:
             owner.terminate()
             owner.wait(timeout=15)
+
+    def _verify_fixture(self, package: Path, evidence: Path, slug: str, version: str, level: str) -> None:
+        bundle = json.loads(evidence.read_text(encoding="utf-8"))
+        assert bundle["level"] == level
+        assert bundle["template_id"] == slug and bundle["version"] == version, bundle
+        assert bundle["package_sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
+        if level == "env_live":
+            assert bundle["host"]["engine"] == "docker", bundle["host"]
+            assert ATTESTATION["verify_bundle"](bundle, self.validation_public), "invalid Owner attestation"
+            assert [row["service_id"] for row in bundle["smoke_results"] if row["passed"]] == ["nginx"]
+            assert bundle["smoke_results"][0].get("image_digest")
+
+    @staticmethod
+    def invalid_identity_patches(bundle: dict[str, Any]) -> tuple:
+        return (
+            ({"smoke_results": [{**bundle["smoke_results"][0], "service_id": "wrong-service"}]}, "smoke_results"),
+            ({"template_id": "wrong-template"}, "template_id"),
+        )
+
+    def export_validation_fixtures(self, output: Path) -> None:
+        output.mkdir(parents=True, exist_ok=False)
+        for fixture in VALIDATION_FIXTURES:
+            slug, _, _, version, _ = fixture
+            package, evidence = self._validation_fixture(*fixture)
+            directory = output / f"{slug}-{version}"
+            directory.mkdir()
+            shutil.copyfile(package, directory / package.name)
+            shutil.copyfile(evidence, directory / evidence.name)
+        bundle = json.loads((output / "portal-e2e-rag-1.1.0" / "validation.json").read_text(encoding="utf-8"))
+        attestations = {
+            diagnostic: ATTESTATION["sign_bundle"]({**bundle, **patch}, self.validation_seed)
+            for patch, diagnostic in self.invalid_identity_patches(bundle)
+        }
+        # Consumers need valid negative attestations, not the ephemeral private key.
+        manifest = {"public_key_b64": ATTESTATION["public_key_b64"](self.validation_public),
+                    "negative_attestations": attestations}
+        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        log(f"Exported {len(VALIDATION_FIXTURES)} real CLI validation fixtures to {output}")
 
     def _verify_reinstall(self, template_id: str, slug: str, version: str, advertised_key: str) -> None:
         harness = runpy.run_path(str(ROOT / "scripts/verify-beginner-workflow-e2e.py"))
@@ -1082,17 +1142,18 @@ class PortalBrowserE2E:
         for mode in ("unpinned", "pinned"):
             home = self.tmp_root / f"installer-{mode}-home"
             home.mkdir()
-            profile = f"portal-installer-{mode}"
-            profile_dir = home / f".wpmmcc-dev-{profile}"
+            # Windows Rust resolves FOLDERID_Profile, not the temporary USERPROFILE.
+            profile = f"portal-installer-{mode}-{secrets.token_hex(4)}"
+            profile_home = Path.home() if os.name == "nt" else home
+            profile_dir = profile_home / f".wpmmcc-dev-{profile}"
             profile_dir.mkdir(mode=0o700)
             pin_file = profile_dir / "trusted-template-registries.json"
             if mode == "pinned":
                 fd = os.open(pin_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
                     json.dump({self.cloud_url: pin_keys}, out)
-            bridge = harness["DesktopUiBridge"](desktop, home, profile)
-            owner = subprocess.Popen([str(cli), "--profile", profile, "__owner"],
-                                     env=harness["clean_env"](home), stdout=subprocess.DEVNULL)
+            bridge = harness["DesktopUiBridge"](desktop, profile_home, profile)
+            owner = None
 
             def install(dest: Path) -> dict[str, Any]:
                 return bridge.dispatch(None, {"command": "cloud_template_install", "params": {
@@ -1101,7 +1162,10 @@ class PortalBrowserE2E:
                 }})
 
             try:
-                deadline = time.monotonic() + 12
+                owner = subprocess.Popen([str(cli), "--profile", profile, "__owner"],
+                                         env=harness["clean_env"](profile_home), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL)
+                deadline = time.monotonic() + 30
                 while not (profile_dir / "daemon.json").is_file():
                     if owner.poll() is not None or time.monotonic() > deadline:
                         raise RuntimeError("Isolated install Owner did not start")
@@ -1258,8 +1322,8 @@ class PortalBrowserE2E:
                 self.pass_check(f"Desktop instantiated built-in official template, packed L1/L2 + wizard field, validated, exchanged auth code, and published `{desktop_pub_slug}`")
             finally:
                 bridge.stop()
-                owner.terminate()
-                owner.wait(timeout=15)
+                harness["stop_proc"](owner)
+                shutil.rmtree(profile_dir)
 
     def _ui_click_portal_tab(self, label: str) -> None:
         assert self.cdp is not None
@@ -1919,12 +1983,13 @@ class PortalBrowserE2E:
                      "X-Validation-Bundle": urllib.parse.quote(json.dumps(bundle))},
         )
         assert mismatch_status == 400 and "package_sha256" in mismatch.get("error", ""), mismatch
-        for patch, diagnostic in (
-            ({"smoke_results": [{**bundle["smoke_results"][0], "service_id": "wrong-service"}]}, "smoke_results"),
-            ({"template_id": "wrong-template"}, "template_id"),
-        ):
+        for patch, diagnostic in self.invalid_identity_patches(bundle):
             invalid = {**bundle, **patch}
-            invalid["client_attestation"] = ATTESTATION["sign_bundle"](invalid, self.validation_seed)
+            invalid["client_attestation"] = (
+                self.negative_attestations[diagnostic] if self.validation_fixtures
+                else ATTESTATION["sign_bundle"](invalid, self.validation_seed)
+            )
+            assert ATTESTATION["verify_bundle"](invalid, self.validation_public)
             status, denied = http_json(
                 f"{self.cloud_url}/v1/templates/{tpl_id}/versions", method="POST", token=token,
                 json_body={"version": "1.1.0", "tplpkg_b64": base64.b64encode(next_pkg.read_bytes()).decode(),
@@ -3125,7 +3190,8 @@ class PortalBrowserE2E:
         self.chrome_proc = None
         self.cloud_proc = None
 
-        self.spa_server.stop()
+        if self.spa_server is not None:
+            self.spa_server.stop()
 
         if not self.keep_temp and self.tmp_root.exists():
             shutil.rmtree(self.tmp_root, ignore_errors=True)
@@ -3163,6 +3229,9 @@ def main() -> int:
         action="store_true",
         help="Log SPA requests and CDP error events verbosely",
     )
+    fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument("--validation-fixtures", type=Path, help="Read current-run Linux Docker validation fixtures")
+    fixtures.add_argument("--export-validation-fixtures", type=Path, help="Generate real Docker fixtures without starting the browser or API")
     args = parser.parse_args()
 
     harness = PortalBrowserE2E(
@@ -3171,8 +3240,12 @@ def main() -> int:
         chrome_bin=args.chrome_bin,
         keep_temp=args.keep_temp,
         verbose=args.verbose,
+        validation_fixtures=args.validation_fixtures,
     )
     try:
+        if args.export_validation_fixtures:
+            harness.export_validation_fixtures(args.export_validation_fixtures)
+            return 0
         harness.start()
         harness.run_all_panels()
         log(

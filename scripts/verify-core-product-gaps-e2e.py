@@ -14,10 +14,12 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -62,14 +64,15 @@ class GapsHarness:
         if not ok:
             raise AssertionError(f"{check_id}: {detail}")
 
-    def run_cli(self, args: list[str], timeout: float = 60.0) -> tuple[int, dict[str, Any], str]:
-        cmd = [str(self.cli), "--json", "--profile", self.profile, *args]
+    def cli_env(self) -> dict[str, str]:
         env = os.environ.copy()
-        # Isolation comes from --profile (paths under real home). Do NOT rewrite
-        # USERPROFILE/HOME on Windows — that hangs wpmmcc-dev.exe on GH runners.
         if os.name != "nt":
             env["HOME"] = str(self.home)
-        env.setdefault("WPMMCC_SECRET_BACKEND", "file")
+        env["WPMMCC_SECRET_BACKEND"] = "file"
+        return env
+
+    def run_cli(self, args: list[str], timeout: float = 60.0) -> tuple[int, dict[str, Any], str]:
+        cmd = [str(self.cli), "--json", "--profile", self.profile, *args]
         log(f"  $ {' '.join(cmd)}")
         # Windows: never use PIPE (deadlocks when the CLI hangs); write to temp files
         # and hard-kill the process group on timeout.
@@ -78,7 +81,7 @@ class GapsHarness:
             err_path = Path(td) / "stderr.txt"
             popen_kwargs: dict[str, Any] = {
                 "args": cmd,
-                "env": env,
+                "env": self.cli_env(),
                 "stdin": subprocess.DEVNULL,
             }
             if os.name == "nt":
@@ -213,8 +216,21 @@ class GapsHarness:
         skill_id = skills[0].get("id") if skills else None
         self.mark("skills.catalog.first_id", bool(skill_id), f"id={skill_id}")
 
+        scope = "user"
+        target = []
+        if os.name == "nt":
+            # FOLDERID_Profile cannot be redirected through HOME on Windows.
+            # Exercise the real import without modifying the runner's user skills.
+            scope = "project"
+            project = self.home / "skill-fixture"
+            rc_init, env_init, _ = self.run_cli(
+                ["init", "--dir", str(project), "--name", "Skill fixture", "--project-type", "script"]
+            )
+            self.mark("skills.project_fixture", rc_init == 0 and env_init.get("ok") is True, str(project))
+            target = ["--project-dir", str(project)]
+
         rc_bad, env_bad, _ = self.run_cli(
-            ["skill", "import", "--skill-id", "not-an-official-skill-xyz", "--scope", "user"]
+            [*target, "skill", "import", "--skill-id", "not-an-official-skill-xyz", "--scope", scope]
         )
         err_bad = env_bad.get("error") or {}
         self.mark(
@@ -227,7 +243,7 @@ class GapsHarness:
 
         assert skill_id
         rc_ok, env_ok, _ = self.run_cli(
-            ["skill", "import", "--skill-id", str(skill_id), "--scope", "user"]
+            [*target, "skill", "import", "--skill-id", str(skill_id), "--scope", scope]
         )
         data_ok = env_ok.get("data") or {}
         self.mark(
@@ -235,7 +251,9 @@ class GapsHarness:
             rc_ok == 0
             and bool(env_ok.get("ok"))
             and data_ok.get("skill_id") == skill_id
-            and bool(data_ok.get("target_path")),
+            and data_ok.get("scope") == scope
+            and bool(data_ok.get("target_path"))
+            and Path(data_ok["target_path"]).is_file(),
             f"target={data_ok.get('target_path')}",
         )
 
@@ -341,18 +359,29 @@ def main() -> int:
         return 2
 
     home = Path(tempfile.mkdtemp(prefix="wpmmcc-gaps-"))
-    profile = "core-product-gaps"
-    # Best-effort cleanup of prior profile dirs under the real home (Windows-safe isolation).
-    real_home = Path.home()
+    profile = f"core-product-gaps-{secrets.token_hex(4)}"
+    profile_home = Path.home() if os.name == "nt" else home
     profile_dirs = [
-        real_home / f".wpmmcc-dev-{profile}",
-        real_home / f"wpmmcc-projects-{profile}",
+        profile_home / f".wpmmcc-dev-{profile}",
+        profile_home / f"wpmmcc-projects-{profile}",
     ]
-    for d in profile_dirs:
-        shutil.rmtree(d, ignore_errors=True)
+    owner = None
     try:
         h = GapsHarness(cli, home, profile=profile)
         log(f"verify-core-product-gaps-e2e home={home} cli={cli} profile={profile}")
+        # Start the real Owner with independent handles before probing hardware.
+        # This keeps detached Windows children out of Python's CLI capture handles.
+        with (home / "owner.log").open("wb") as owner_log:
+            owner = subprocess.Popen(
+                [str(cli.resolve()), "--profile", profile, "__owner"],
+                env=h.cli_env(), stdin=subprocess.DEVNULL,
+                stdout=owner_log, stderr=subprocess.STDOUT,
+            )
+        deadline = time.monotonic() + 30
+        while not (profile_dirs[0] / "daemon.json").is_file():
+            if owner.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(f"CLI Owner is not ready (exit={owner.poll()})")
+            time.sleep(0.1)
         h.check_fit_tri_state()
         h.check_skills()
         if not args.skip_cargo:
@@ -372,6 +401,13 @@ def main() -> int:
         print(f"FAIL: CLI timed out: {e}", file=sys.stderr)
         return 1
     finally:
+        if owner is not None and owner.poll() is None:
+            owner.terminate()
+            try:
+                owner.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                owner.kill()
+                owner.wait(timeout=5)
         shutil.rmtree(home, ignore_errors=True)
         for d in profile_dirs:
             shutil.rmtree(d, ignore_errors=True)

@@ -4362,89 +4362,36 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     nextBtn2.click();
 
-    // Step 3: Instantiate official built-in Web template (official-web-vite-api)
-    // Catalog loads async (with retries in OverviewTab); nudge mode toggle if still empty.
-    const findCreateTplBtn = () => {
-      const byId = document.querySelector(
+    const normalizePath = (path) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+    const create = await waitUntil(() => {
+      const button = document.querySelector(
         '[data-testid="wizard-use-builtin-official-web-vite-api"]'
       );
-      if (byId) return byId;
-      const scope = document.querySelector('[data-testid="wizard-step3-project-target"]')
-        ?.parentElement || wizardSection || document;
-      const btns = Array.from(scope.querySelectorAll("button")).filter((b) => {
-        const t = b.textContent || "";
-        return (
-          t.includes("立即基于模板创建（免登录）") ||
-          t.includes("Create From Template (No Login)")
-        );
-      });
-      if (btns.length === 0) return null;
-      const preferred = btns.find((b) => {
-        const ctx = b.closest("div")?.textContent || b.parentElement?.textContent || "";
-        return (
-          ctx.includes("现代前后端全栈 Web 起步包") ||
-          ctx.includes("official-web-vite-api")
-        );
-      });
-      return preferred || btns[0];
-    };
-    let createTplBtn = await waitUntil(findCreateTplBtn, 12000, 150);
-    if (!createTplBtn) {
-      // Toggle Official mode off/on to re-enter the panel while catalog retries fill in.
-      const modeBtns = Array.from(document.querySelectorAll("button"));
-      const noneMode = modeBtns.find((b) => (b.textContent || "").includes("不使用模板") || (b.textContent || "").includes("No Template"));
-      const officialMode = modeBtns.find((b) => (b.textContent || "").includes("官方免费") || (b.textContent || "").includes("Official Free"));
-      if (noneMode) {
-        noneMode.click();
-        await sleep(200);
-      }
-      if (officialMode) {
-        officialMode.click();
-        await sleep(200);
-      }
-      createTplBtn = await waitUntil(findCreateTplBtn, 20000, 150);
-    }
-    if (!createTplBtn) {
+      const destination = document.querySelector('[data-testid="wizard-step3-dir-input"]')
+        ?.value.trim();
+      const base = normalizePath(report.default_projects_dir || "");
+      return button && !button.disabled && destination && base &&
+        normalizePath(destination).startsWith(`${base}/`) ? { button, destination } : null;
+    }, 32000, 150);
+    if (!create) {
       const step3 = document.querySelector('[data-testid="wizard-step3-project-target"]');
       const diag = ((step3 && step3.parentElement) || wizardSection || document).innerText || "";
       throw new Error(
-        `Wizard Step 3 official Web template create button not found (diag=${diag.slice(0, 240)})`
+        `Wizard Step 3 official Web template or isolated destination not ready (diag=${diag.slice(0, 240)})`
       );
     }
-    createTplBtn.click();
-
-    // Intel macOS CI can be slow; retry the create click once if topbar stays empty.
-    let createdDir = await waitUntil(() => {
+    create.button.click();
+    const createdDir = await waitUntil(() => {
       const headerDirInput = document.querySelector('[data-testid="topbar-project-dir"]');
       const val = (headerDirInput && headerDirInput.value ? headerDirInput.value : "").trim();
-      if (
-        val.length > 0 &&
-        (!report.default_projects_dir || val.startsWith(report.default_projects_dir))
-      ) {
-        return val;
-      }
-      return null;
-    }, 12000, 150);
-    if (!createdDir) {
-      createTplBtn.click();
-      createdDir = await waitUntil(() => {
-        const headerDirInput = document.querySelector('[data-testid="topbar-project-dir"]');
-        const val = (headerDirInput && headerDirInput.value ? headerDirInput.value : "").trim();
-        if (
-          val.length > 0 &&
-          (!report.default_projects_dir || val.startsWith(report.default_projects_dir))
-        ) {
-          return val;
-        }
-        return null;
-      }, 20000, 150);
-    }
+      return normalizePath(val) === normalizePath(create.destination) ? val : null;
+    }, 40000, 150);
     report.wizard_project_created = Boolean(createdDir);
     report.created_project_dir = createdDir || null;
     if (!createdDir) {
-      const diag = document.querySelector('[data-testid="diag-message"]')?.innerText || "";
+      const diag = (wizardSection.innerText || "").slice(-240);
       throw new Error(
-        `Wizard template create did not populate topbar projectDir within 32s (diag=${diag.slice(0, 180)})`
+        `Wizard did not select the created project within 40s (diag=${diag})`
       );
     }
 
@@ -5393,11 +5340,11 @@ pub fn run_with_options(profile: Option<&str>, ui_e2e_report: Option<&str>) {
                     }
                 }
 
-                // Hard 120s watchdog — arm64 CI VMs (3-core) need headroom beyond 55s.
+                // Leave time for a slow WebView boot and the real template transaction.
                 let watchdog_path = report_path.clone();
                 let watchdog_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(160)).await;
                     if !watchdog_path.exists() {
                         let meta = watchdog_app
                             .state::<AppState>()
@@ -5407,14 +5354,14 @@ pub fn run_with_options(profile: Option<&str>, ui_e2e_report: Option<&str>) {
                             .and_then(|g| g.clone());
                         let timeout_payload = serde_json::json!({
                             "ok": false,
-                            "error": "native WKWebView E2E timeout (120s)"
+                            "error": "native WebView E2E timeout (160s)"
                         });
                         let _ = write_ui_e2e_report(&watchdog_path, timeout_payload, meta.as_ref());
                         exit_ui_e2e_with_fallback(&watchdog_app, 1);
                     }
                 });
 
-                // Native WKWebView E2E driver task
+                // Native WebView E2E driver task
                 let driver_app = app.handle().clone();
                 let driver_path = report_path;
                 tauri::async_runtime::spawn(async move {
