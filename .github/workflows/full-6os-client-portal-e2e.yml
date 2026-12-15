@@ -20,6 +20,7 @@ on:
           - windows-portal
           - windows-native-ui
           - linux-arm64-portal
+          - docker-capabilities
   schedule:
     - cron: "30 4 * * *"
 
@@ -500,6 +501,27 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
             python scripts/run-web-portal-browser-e2e.py \
               --target-dir "target/$CARGO_BUILD_TARGET/debug" --chrome-bin "$WPMMCC_CHROME_BIN"
+
+  docker-capabilities:
+    name: ${{ matrix.os }} local Docker preflight
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'docker-capabilities'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-15-intel, macos-latest, ubuntu-22.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe only the local Docker engine
+        run: python scripts/probe-ci-local-docker.py
 
   summarize:
     name: Confirm 6/6 client+portal green

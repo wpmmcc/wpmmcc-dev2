@@ -52,3 +52,5 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
 `windows-native-ui` 专项使用仅在此专项构建中开启的 Owner 阶段诊断。报告保留最近 64 条允许的环境动作、阶段和耗时，不收集路径、参数、凭据或操作 ID；不调整排空时限或 L3 确认。
 
 `scope=linux-arm64-portal` 只复验 Linux ARM64 的 Portal：在原生 runner 上运行 Chromium、桌面安装桥与本机 Docker，不下载其他 runner 生成的签名证据，也不替代完整矩阵。
+
+`scope=docker-capabilities` 在同一组六个 GitHub 托管 runner 上独立检查本机 Docker。只查询本地 socket 或命名管道，要求同架构 Linux 容器引擎和 Compose。没有引擎、只有 Windows 容器引擎或架构不同均失败；这个预检不启动交付栈，不能计为 `D-CONTAINER` 通过。
