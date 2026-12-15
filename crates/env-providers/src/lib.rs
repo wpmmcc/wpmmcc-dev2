@@ -1206,6 +1206,16 @@ impl EnvOrchestrator {
     }
 
     pub async fn status(&self, ctx: &EnvContext, recipe: &WorkspaceRecipe) -> Vec<ServiceHealth> {
+        self.status_with_probe_observer(ctx, recipe, |_, _| {})
+            .await
+    }
+
+    pub async fn status_with_probe_observer(
+        &self,
+        ctx: &EnvContext,
+        recipe: &WorkspaceRecipe,
+        mut observe: impl FnMut(&'static str, &'static str) + Send,
+    ) -> Vec<ServiceHealth> {
         let mut out = Vec::new();
         for svc in &recipe.services {
             let svc_ctx = service_scoped_context(ctx, svc);
@@ -1222,8 +1232,11 @@ impl EnvOrchestrator {
                     continue;
                 }
             };
+            observe(p.id(), "detect_start");
             let det = p.detect(&svc_ctx).await;
+            observe(p.id(), "health_start");
             let mut h = p.health(&svc_ctx, svc).await;
+            observe(p.id(), "health_ready");
             if !det.available && !h.healthy {
                 h.detail = format!("{} (未检测到 `{}`，可在设置托管安装)", h.detail, svc.provider);
             }
@@ -4816,6 +4829,42 @@ echo "compose-ok"
         assert!(resolve_binary_in_dirs("python3", &[stub_dir], &pathext, true).is_none());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_binary_resolution_preserves_candidate_and_directory_priority() {
+        let root = temp_dir("win-candidate-priority");
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::create_dir(first.join("UV.COM")).unwrap();
+        fs::write(first.join("uv"), b"bare").unwrap();
+        fs::write(first.join("uv.exe"), b"exe").unwrap();
+        fs::write(first.join("uV.CmD"), b"cmd").unwrap();
+        fs::write(first.join("uv.exe.cmd"), b"compound").unwrap();
+        fs::write(second.join("uv.com"), b"com").unwrap();
+        let dirs = [first.clone(), second];
+
+        assert_eq!(
+            resolve_binary_in_dirs("uv", &dirs, &[], true),
+            Some(first.join("uv.exe"))
+        );
+        let custom = ["COM", " cmd ", ".EXE"];
+        assert_eq!(
+            resolve_binary_in_dirs("uv", &dirs, &custom, true),
+            Some(first.join("uV.CmD"))
+        );
+        assert_eq!(
+            resolve_binary_in_dirs("UV.EXE", &dirs, &custom, true),
+            Some(first.join("uv.exe"))
+        );
+        assert_eq!(
+            resolve_binary_in_dirs("uv", &dirs, &[" "], true),
+            Some(first.join("uv"))
+        );
+        assert!(resolve_binary_in_dirs("missing", &dirs, &custom, true).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_os = "windows"))]

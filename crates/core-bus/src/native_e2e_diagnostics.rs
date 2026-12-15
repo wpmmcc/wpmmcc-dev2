@@ -32,7 +32,17 @@ impl<'a> EnvTrace<'a> {
         trace
     }
 
-    pub(crate) fn mark(&self, phase: &'static str) {
+    pub(crate) fn mark_provider(&self, provider: &'static str, phase: &'static str) {
+        if self.started.is_some() {
+            let provider = match provider {
+                "mise" | "uv" | "caddy" => provider,
+                _ => "other",
+            };
+            self.mark(&format!("provider_{provider}_{phase}"));
+        }
+    }
+
+    pub(crate) fn mark(&self, phase: &str) {
         let Some(started) = self.started else { return };
         let line = format!(
             "{} {:?} {phase} {}\n",

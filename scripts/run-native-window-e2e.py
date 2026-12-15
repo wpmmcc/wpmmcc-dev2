@@ -338,7 +338,8 @@ def read_env_control_trace(profile_data_dir: pathlib.Path) -> list[dict]:
     path = profile_data_dir / "native-env-control.trace"
     pattern = re.compile(
         r"([0-9]{1,16}) (Status|Prepare|Up|Down|Logs|Exec) "
-        r"(entered|recipe_loaded|context_start|context_ready|services_ready|status_ready|returned) ([0-9]{1,16})"
+        r"(entered|recipe_loaded|context_start|context_ready|services_ready|status_ready|returned|"
+        r"provider_(?:mise|uv|caddy|other)_(?:detect_start|health_start|health_ready)) ([0-9]{1,16})"
     )
     try:
         with path.open(encoding="utf-8", errors="replace") as source:
@@ -665,9 +666,18 @@ def main() -> int:
                 ),
             ]
             if args.trace_env_control:
+                status_phases: dict[int, set[str]] = {}
+                for row in trace:
+                    if row["action"] == "status":
+                        status_phases.setdefault(row["sequence"], set()).add(row["phase"])
+                expected_phases = {"status_ready"} | {
+                    f"provider_{name}_{phase}"
+                    for name in ("mise", "uv", "caddy")
+                    for phase in ("detect_start", "health_start", "health_ready")
+                }
                 checks.append((
                     "Owner diagnostic recorded completed service status",
-                    any(row["action"] == "status" and row["phase"] == "status_ready" for row in trace),
+                    any(expected_phases <= phases for phases in status_phases.values()),
                     f"tracked_phases={len(trace)}",
                 ))
 

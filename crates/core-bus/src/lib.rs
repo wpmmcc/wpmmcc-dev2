@@ -8095,7 +8095,15 @@ impl CommandBus {
 
         match action {
             EnvAction::Status => {
+                #[cfg(not(feature = "native-e2e-diagnostics"))]
                 let services = self.orchestrator.status(&ctx, &recipe).await;
+                #[cfg(feature = "native-e2e-diagnostics")]
+                let services = self
+                    .orchestrator
+                    .status_with_probe_observer(&ctx, &recipe, |provider, phase| {
+                        diagnostic.mark_provider(provider, phase)
+                    })
+                    .await;
                 #[cfg(feature = "native-e2e-diagnostics")]
                 diagnostic.mark("services_ready");
                 let preview_telemetry = self.get_project_preview_telemetry_summary(root, 20).await;
