@@ -4112,16 +4112,28 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
   const waitForProjectIdle = async (projectDir, action) => {
     const deadline = Date.now() + 25000;
     const observed = new Set();
+    const seenIds = new Set();
+    let pending = [];
     let idleSamples = 0;
     const activity = report.project_drain_activity ??= {};
     while (Date.now() < deadline) {
       const ops = await invoke("list_operations", { projectDir, activeOnly: true });
-      for (const op of ops) observed.add(`${op.command_id}:${op.state}`);
+      const sampledAt = Date.now();
+      for (const op of ops) {
+        observed.add(`${op.command_id}:${op.state}`);
+        seenIds.add(op.operation_id);
+      }
+      pending = ops.slice(0, 20).map((op) => ({
+        command_id: op.command_id,
+        state: op.state,
+        age_ms: Number.isFinite(op.created_at_ms) ? Math.max(0, sampledAt - op.created_at_ms) : null,
+      }));
       activity[action] = Array.from(observed).slice(0, 20);
       idleSamples = ops.length === 0 ? idleSamples + 1 : 0;
       if (idleSamples === 2) return;
       await sleep(100);
     }
+    report.project_drain_pending = { action, distinct_operations: seenIds.size, pending };
     throw new Error(`Project did not become idle before ${action}: ${activity[action].join(", ")}`);
   };
 

@@ -265,6 +265,7 @@ export function createTestingController(
   let projectSessionSeq = 0;
   let syncedInCurrentMount = false;
   let lastRefreshToken: number | undefined = options.initialRefreshToken;
+  let lastLoadEnvironment = true;
 
   let upstreamMap: Record<string, string> = {};
   let proxyMap: Record<string, PreviewProxyInfo_Serialize> = {};
@@ -464,15 +465,17 @@ export function createTestingController(
     }
   };
 
-  const syncProps = (nextProjectDir: string, nextRefreshToken?: number) => {
+  const syncProps = (nextProjectDir: string, nextRefreshToken?: number, loadEnvironment = true) => {
     const projectChanged = nextProjectDir !== activeProject;
     const isFirstSyncInMount = !syncedInCurrentMount;
     const refreshChanged = nextRefreshToken !== lastRefreshToken;
-    if (!isFirstSyncInMount && !projectChanged && !refreshChanged) {
+    const environmentVisibilityChanged = loadEnvironment !== lastLoadEnvironment;
+    if (!isFirstSyncInMount && !projectChanged && !refreshChanged && !environmentVisibilityChanged) {
       return;
     }
     syncedInCurrentMount = true;
     lastRefreshToken = nextRefreshToken;
+    lastLoadEnvironment = loadEnvironment;
 
     if (projectChanged) {
       const prevSlice = getSlice(activeProject);
@@ -498,8 +501,8 @@ export function createTestingController(
       publishIfCurrent(targetDir);
       return;
     }
-    void loadEnvStatus(targetDir);
-    void loadProjectMetadata(targetDir);
+    if (loadEnvironment) void loadEnvStatus(targetDir);
+    if (isFirstSyncInMount || projectChanged || refreshChanged) void loadProjectMetadata(targetDir);
   };
 
   const handleStartProxy = async () => {

@@ -103,8 +103,8 @@ export default function TestingTab({
   }, [controller, t]);
 
   useEffect(() => {
-    controller.syncProps(projectDir, refreshToken);
-  }, [controller, projectDir, refreshToken]);
+    controller.syncProps(projectDir, refreshToken, showEnv);
+  }, [controller, projectDir, refreshToken, showEnv]);
 
   const scopedKey = buildScopedPreviewKey(state.projectDir, state.activeServiceTab);
   const currentUpstream = state.upstreamMap[scopedKey] ?? "http://127.0.0.1:5173";

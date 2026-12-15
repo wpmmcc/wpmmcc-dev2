@@ -118,6 +118,24 @@ const flushMicrotasks = async () => {
   await Promise.resolve();
 };
 
+test("preview-only sync does not queue environment status, but still loads proxy and runner metadata", async () => {
+  const bridge = createFakeBridge();
+  const controller = createTestingController(bridge);
+  const statuses = () => bridge.calls.filter((call) => call.request?.params?.action === "status");
+  controller.syncProps("/proj/a", 0, false);
+  controller.syncProps("/proj/a", 1, false);
+  await flushMicrotasks();
+  assert.equal(statuses().length, 0);
+  assert.equal(bridge.calls.filter((call) => call.method === "listWorkspaceServices").length, 2);
+  assert.equal(bridge.calls.filter((call) => call.method === "listRunTargets").length, 2);
+
+  controller.syncProps("/proj/a", 1, true);
+  controller.syncProps("/proj/a", 1, true);
+  controller.syncProps("/proj/a", 2, true);
+  await flushMicrotasks();
+  assert.equal(statuses().length, 2, "the visible environment loads on activation and refresh");
+});
+
 test("only the current failed start opens the install task handoff", async () => {
   const bridge = createFakeBridge();
   const controller = createTestingController(bridge, { initialProjectDir: "/proj/a", t: (key) => key });
