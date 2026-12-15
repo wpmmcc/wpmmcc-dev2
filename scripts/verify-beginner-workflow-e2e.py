@@ -2952,6 +2952,20 @@ class BeginnerWorkflowE2ERunner:
             env_file = str(unpack_dir / ".env")
             proj_slug_arg = f"beg-e2e-{unpack_name}-{live_port}"
             base_compose = [*compose_cmd, "-p", proj_slug_arg, "--env-file", env_file, "-f", compose_file]
+            hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+            if hosted:
+                # Narrow only the disposable copy; leave the exported archive unchanged.
+                path = Path(compose_file)
+                source = path.read_text(encoding="utf-8")
+                mapping = "${APP_PORT:-8080}:8080"
+                assert_true(source.count(mapping) == 1, "Unexpected delivery port declaration")
+                path.write_text(source.replace(mapping, "127.0.0.1:" + mapping), encoding="utf-8")
+                config = subprocess.run([*base_compose, "config", "--format", "json"], cwd=unpack_dir,
+                                        capture_output=True, check=True, timeout=30)
+                services = json.loads(config.stdout)["services"]
+                ports = [(name, p["host_ip"], int(p["published"]), p["target"], p["protocol"])
+                         for name, service in services.items() for p in service.get("ports", [])]
+                assert_true(ports == [("web", "127.0.0.1", live_port, 8080, "tcp")], "Unsafe Compose ports")
 
             try:
                 up_res = subprocess.run(
@@ -2966,6 +2980,10 @@ class BeginnerWorkflowE2ERunner:
                     f"D-CONTAINER[{bundle_label}] `{eng_name} compose up -d --build` failed (rc={up_res.returncode}):\nSTDOUT:\n{up_res.stdout}\nSTDERR:\n{up_res.stderr}",
                 )
 
+                if hosted:
+                    bound = subprocess.check_output([*base_compose, "port", "web", "8080"],
+                                                    cwd=unpack_dir, text=True, timeout=30)
+                    assert_true(bound.strip() == f"127.0.0.1:{live_port}", "Unexpected web port binding")
                 deadline = time.monotonic() + wait_secs
                 root_ok = False
                 health_ok = False
@@ -2994,11 +3012,22 @@ class BeginnerWorkflowE2ERunner:
             finally:
                 subprocess.run(
                     [*base_compose, "down", "-v", "--rmi", "local"],
+                    check=hosted,
                     cwd=str(unpack_dir),
                     capture_output=True,
                     text=True,
                     timeout=120,
                 )
+
+                if hosted:
+                    for resource in ("container", "network", "volume"):
+                        remaining = subprocess.check_output(
+                            [compose_cmd[0], resource, "ls", "-q", *(["-a"] if resource == "container" else []),
+                             "--filter", f"label=com.docker.compose.project={proj_slug_arg}"],
+                            cwd=unpack_dir, timeout=30,
+                        )
+                        assert_true(not remaining.strip(), f"Leaked Compose {resource}")
+                    log(f"[PASS] {bundle_label} Compose cleanup")
 
         vite_live_port = _boot_and_verify_bundle(
             "official-web-vite-api",
@@ -4336,6 +4365,8 @@ class BeginnerWorkflowE2ERunner:
         self.test_04_delivery_bundle_security_and_containers()
         self.test_05_external_agent_adapters()
         self.test_06_cloud_api_billing_and_account_deletion()
+        if self.container_mode == "force":
+            assert_true(not self.skipped and "D-CONTAINER" in self.passed, "Incomplete container gate")
 
         return {
             "ok": True,

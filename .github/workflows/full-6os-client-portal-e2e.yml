@@ -22,6 +22,7 @@ on:
           - linux-arm64-portal
           - docker-capabilities
           - windows-wsl2
+          - windows-x64-docker
           - darwin-x64-docker
   schedule:
     - cron: "30 4 * * *"
@@ -34,7 +35,7 @@ concurrency:
 jobs:
   portal-validation-fixtures:
     name: Generate real Docker validation fixtures
-    if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'windows-portal'
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-portal'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -66,7 +67,6 @@ jobs:
           retention-days: 3
 
   client-portal-6os:
-    needs: portal-validation-fixtures
     if: github.event_name != 'workflow_dispatch' || inputs.scope == 'all'
     name: ${{ matrix.name }} client+portal
     permissions:
@@ -91,7 +91,7 @@ jobs:
             tauri_args: --target x86_64-apple-darwin --bundles app,dmg
             platform: darwin-x64
           - name: darwin-arm64
-            os: macos-latest
+            os: macos-15
             target: aarch64-apple-darwin
             tauri_args: --target aarch64-apple-darwin --bundles app,dmg
             platform: darwin-arm64
@@ -116,6 +116,8 @@ jobs:
       PYTHONUTF8: "1"
       CARGO_TERM_COLOR: always
       WPMMCC_SECRET_BACKEND: file
+      PYTHONUNBUFFERED: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -276,17 +278,45 @@ jobs:
           echo "ERROR: release bin dir not found" >&2
           exit 1
 
+      - name: Install this runner's package and smoke-test installed Desktop, CLI and MCP
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python scripts/verify-ci-install.py "${{ steps.bins.outputs.dir }}"
+
       - name: PLAT-01..07 on this native runner
+        if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         run: python scripts/verify-6platform-runner.py --bin-dir ${{ steps.bins.outputs.dir }}
 
-      - name: Get this run's signed Docker evidence
-        if: runner.os != 'Linux'
-        uses: actions/download-artifact@v4
-        with:
-          name: portal-validation-fixtures
-          path: ${{ runner.temp }}/portal-validation-fixtures
+      - name: Install Intel Docker and VM tools
+        if: ${{ !cancelled() && matrix.platform == 'darwin-x64' && steps.bins.outcome == 'success' }}
+        id: intel-tools
+        run: &intel-tools |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n kern.hv_support)" = 1
+          brew install colima docker docker-compose
+      - name: Start Intel runner Docker engine
+        if: ${{ !cancelled() && steps.intel-tools.outcome == 'success' }}
+        env: &intel-env
+          COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
+          DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
+        run: &intel-start |
+          set -euo pipefail
+          unset COLIMA_PROFILE LIMA_HOME DOCKER_CONTEXT DOCKER_HOST
+          # Colima falls back to ~/.colima if its configured home does not exist.
+          mkdir -m 700 "$COLIMA_HOME"
+          mkdir -p "$DOCKER_CONFIG/cli-plugins" "$RUNNER_TEMP/wpmmcc-docker-work"
+          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
+          colima start --runtime docker --vm-type vz --arch x86_64 --cpus 2 --memory 4 \
+            --disk 20 --binfmt=false --activate=false --ssh-config=false --template=false \
+            --mount "$RUNNER_TEMP/wpmmcc-docker-work:w"
+          test -S "$COLIMA_HOME/default/docker.sock"
+          export DOCKER_HOST="unix://$COLIMA_HOME/default/docker.sock"
+          python scripts/probe-ci-local-docker.py
+          printf 'DOCKER_HOST=%s\nDOCKER_CONFIG=%s\nTMPDIR=%s\n' "$DOCKER_HOST" "$DOCKER_CONFIG" "$RUNNER_TEMP/wpmmcc-docker-work" >> "$GITHUB_ENV"
 
       - name: Unified client + in-runner portal deep E2E
+        if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}
         run: |
@@ -304,21 +334,25 @@ jobs:
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- "${CMD[@]}"
           else
-            CMD+=(--validation-fixtures "$RUNNER_TEMP/portal-validation-fixtures")
             "${CMD[@]}"
           fi
 
       - name: Beginner workflow on packed CLI
         if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         run: |
-          CONTAINERS=--no-containers
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            CONTAINERS=--with-containers
-          fi
           python scripts/verify-beginner-workflow-e2e.py \
             --bin-dir ${{ steps.bins.outputs.dir }} \
-            "$CONTAINERS" \
+            --with-containers \
             --profile "6os-beginner-${{ matrix.platform }}"
+
+      - name: Stop Intel runner Docker engine
+        if: always() && matrix.platform == 'darwin-x64'
+        env: *intel-env
+        run: &intel-stop |
+          unset COLIMA_PROFILE LIMA_HOME DOCKER_CONTEXT DOCKER_HOST
+          if [[ -f "$COLIMA_HOME/_lima/colima/lima.yaml" ]]; then
+            colima stop
+          fi
 
       - name: Upload pack + deep reports
         if: always()
@@ -544,11 +578,30 @@ jobs:
       - name: Boot and unregister a disposable same-architecture Linux instance
         run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
 
+  windows-x64-docker:
+    name: win-x64 WSL2 Docker readiness
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-x64-docker'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify probe failure and cleanup paths
+        run: python scripts/test-probe-ci-wsl2.py
+      - name: Build and serve a disposable Compose fixture to Windows
+        run: python scripts/probe-ci-wsl2.py x86_64 --docker
+
   darwin-x64-docker:
     name: darwin-x64 local Docker delivery recheck
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'darwin-x64-docker'
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
     defaults:
@@ -566,29 +619,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install an isolated local Linux Docker engine
-        env:
-          COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
-          DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
+      - name: Install local Docker and VM tools
+        run: *intel-tools
+      - name: Start and verify the isolated Linux Docker engine
+        env: *intel-env
+        run: *intel-start
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Build the Desktop frontend for the Beginner UI bridge
         run: |
           set -euo pipefail
-          test "$(uname -m)" = x86_64
-          test "$(sysctl -n kern.hv_support)" = 1
-          brew install colima docker docker-compose
-          mkdir -p "$DOCKER_CONFIG/cli-plugins" "$RUNNER_TEMP/wpmmcc-docker-work"
-          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
-          colima start --runtime docker --vm-type vz --arch x86_64 --cpus 2 --memory 4 \
-            --disk 20 --binfmt=false --activate=false --ssh-config=false --template=false \
-            --mount "$RUNNER_TEMP/wpmmcc-docker-work:w"
-          unset DOCKER_CONTEXT
-          export DOCKER_HOST="unix://$COLIMA_HOME/default/docker.sock"
-          python scripts/probe-ci-local-docker.py
-          printf 'DOCKER_HOST=%s\nDOCKER_CONFIG=%s\n' "$DOCKER_HOST" "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          pnpm install --frozen-lockfile
+          pnpm --filter wpmmcc-desktop build
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin
-      - name: Build native Intel macOS CLI
-        run: cargo build --locked --target x86_64-apple-darwin -p wpmmcc-app-cli
+      - name: Build the native Intel macOS Beginner binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked --target x86_64-apple-darwin \
+            -p wpmmcc-app-cli -p wpmmcc-app-mcp -p wpmmcc-cloud-api -p wpmmcc-desktop
+          for bin in wpmmcc-dev wpmmcc-dev-mcp wpmmcc-cloud-api wpmmcc-desktop; do
+            test -x "target/x86_64-apple-darwin/debug/$bin"
+          done
       - name: Verify both real Compose deliveries
         run: |
           unset DOCKER_CONTEXT
@@ -597,13 +655,8 @@ jobs:
             --profile recheck-docker-darwin-x64 --with-containers
       - name: Stop the disposable engine
         if: always()
-        env:
-          COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
-          DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
-        run: |
-          if [[ -S "$COLIMA_HOME/default/docker.sock" ]]; then
-            colima stop
-          fi
+        env: *intel-env
+        run: *intel-stop
 
   summarize:
     name: Confirm 6/6 client+portal green

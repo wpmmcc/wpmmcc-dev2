@@ -1,15 +1,18 @@
-"""Verify that a standard hosted Windows runner can boot a local WSL2 guest."""
+"""Verify local WSL2 boot on hosted Windows, optionally with Docker on x64."""
 
 import argparse
 import gzip
 import hashlib
+import json
 import os
 import pathlib
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import urllib.request
 import uuid
 
@@ -20,6 +23,57 @@ ROOTFS_SHA256 = {
 }
 ERROR_CODE = re.compile(r"\b(?:WSL_E_[A-Z0-9_]+|HCS_E_[A-Z0-9_]+|0x[0-9A-Fa-f]{8})\b")
 KERNEL_RELEASE = re.compile(r"[0-9][0-9A-Za-z.+_-]*-microsoft-standard-WSL2[0-9A-Za-z.+_-]*")
+VERSION = re.compile(r"v?([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}")
+DOCKER_DIR = "/tmp/wpmmcc-ci-docker"
+FIXTURE = b"""\
+umask 077
+base=/tmp/wpmmcc-ci-docker
+project="$base/project"
+mkdir "$base"
+mkdir -p "$base/home" "$base/client" "$project/root/bin" "$project/root/lib" "$project/root/www"
+chmod 755 "$project/root" "$project/root/bin" "$project/root/lib" "$project/root/www"
+cp -L /bin/busybox "$project/root/bin/busybox"
+cp -L /lib/ld-musl-x86_64.so.1 "$project/root/lib/ld-musl-x86_64.so.1"
+chmod 755 "$project/root/bin/busybox" "$project/root/lib/ld-musl-x86_64.so.1"
+printf '%s' "$1" > "$project/root/www/$1"
+chmod 644 "$project/root/www/$1"
+cat > "$base/repositories" <<'EOF'
+https://dl-cdn.alpinelinux.org/alpine/v3.23/main
+https://dl-cdn.alpinelinux.org/alpine/v3.23/community
+EOF
+printf '{}\\n' > "$base/daemon.json"
+cat > "$project/Dockerfile" <<'EOF'
+FROM scratch
+COPY root/ /
+USER 65534:65534
+CMD ["/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/www"]
+EOF
+cat > "$project/compose.yaml" <<EOF
+services:
+  fixture:
+    build:
+      context: .
+      network: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - target: 8080
+        host_ip: "127.0.0.1"
+        protocol: tcp
+networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.name: "$2"
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+EOF
+"""
+STOP_DAEMON = b"""\
+pid=$(cat /tmp/wpmmcc-ci-docker/dockerd.pid)
+case "$pid" in ''|*[!0-9]*|0|1) exit 1;; esac
+[ "$(readlink "/proc/$pid/exe")" = /usr/bin/dockerd ]
+kill -TERM "$pid"
+"""
 
 
 class Blocked(RuntimeError):
@@ -30,16 +84,16 @@ def decode(raw: bytes) -> str:
     return raw.decode("utf-16-le" if b"\x00" in raw else "utf-8", errors="replace").strip("\ufeff \r\n")
 
 
-def command(wsl: str, stage: str, *args: str) -> str:
+def command(wsl: str, stage: str, *args: str, timeout: float = 75, payload: bytes | None = None) -> str:
     try:
-        result = subprocess.run([wsl, *args], capture_output=True, timeout=75, check=False)
+        result = subprocess.run([wsl, *args], input=payload, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         raise Blocked(f"{stage}: WSL command timed out") from None
     except OSError:
         raise Blocked(f"{stage}: could not launch wsl.exe") from None
     output = decode(result.stdout)
     if result.returncode:
-        codes = sorted(set(ERROR_CODE.findall(output + "\n" + decode(result.stderr))))
+        codes = sorted({code[:48] for code in ERROR_CODE.findall(output + "\n" + decode(result.stderr))})[:4]
         raise Blocked(f"{stage}: exit {result.returncode}, codes: {', '.join(codes) or 'none'}")
     return output
 
@@ -57,7 +111,172 @@ def download_rootfs(arch: str, directory: pathlib.Path) -> pathlib.Path:
     return archive
 
 
-def probe(wsl: str, arch: str, directory: pathlib.Path) -> str:
+def check_compose_config(config: str) -> None:
+    try:
+        services = json.loads(config)["services"]
+        port, = services["fixture"]["ports"]
+        if (set(services) == {"fixture"} and port["host_ip"] == "127.0.0.1"
+                and port["protocol"] == "tcp" and port["target"] == 8080):
+            return
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise Blocked("check Compose configuration: expected exactly one IPv4 loopback port")
+
+
+def fixture_port(bindings: str) -> int:
+    try:
+        ports = json.loads(bindings)
+        entry, = ports["8080/tcp"]
+        port = entry["HostPort"]
+        if (set(ports) == {"8080/tcp"} and entry["HostIp"] == "127.0.0.1"
+                and re.fullmatch("[0-9]{1,5}", port) and 0 < int(port) <= 65535):
+            return int(port)
+    except (ValueError, TypeError, KeyError):
+        pass
+    raise Blocked("inspect Compose bindings: expected exactly one IPv4 loopback port")
+
+
+def windows_http(port: int, token: str) -> None:
+    request = f"GET /{token} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode("ascii")
+    expected = token.encode("ascii")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        attempt = min(deadline, time.monotonic() + 2)
+        try:
+            # A direct IPv4 socket cannot use inherited proxy, discovery, or redirect settings.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conn:
+                conn.settimeout(max(0.001, attempt - time.monotonic()))
+                conn.connect(("127.0.0.1", port))
+                conn.settimeout(max(0.001, attempt - time.monotonic()))
+                conn.sendall(request)
+                response = bytearray()
+                while len(response) < 4096 and time.monotonic() < attempt:
+                    conn.settimeout(max(0.001, attempt - time.monotonic()))
+                    chunk = conn.recv(4096 - len(response))
+                    if not chunk:
+                        headers, sep, body = response.partition(b"\r\n\r\n")
+                        status = headers.split(b"\r\n", 1)[0]
+                        if sep and re.fullmatch(rb"HTTP/1\.[01] 200(?: .*)?", status) and body == expected:
+                            return
+                        break
+                    response.extend(chunk)
+        except OSError:
+            pass
+        time.sleep(0.25)
+    raise Blocked("Windows loopback HTTP: did not receive the exact fixture response")
+
+
+def docker_probe(wsl: str, name: str) -> None:
+    token = uuid.uuid4().hex
+    project = f"wpmmcc-{token}"
+    scope = ("--distribution", name, "--user", "root", "--cd", "/", "--exec", "/usr/bin/env", "-i",
+             "PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"HOME={DOCKER_DIR}/home")
+    host = f"unix://{DOCKER_DIR}/docker.sock"
+
+    def guest(stage: str, *args: str, **options) -> str:
+        return command(wsl, stage, *scope, *args, **options)
+
+    def docker(stage: str, *args: str, **options) -> str:
+        return guest(stage, "/usr/bin/docker", "--config", f"{DOCKER_DIR}/client", "--host", host, *args, **options)
+
+    def compose(stage: str, *args: str, **options) -> str:
+        return docker(stage, "compose", "--project-name", project, "--file",
+                      f"{DOCKER_DIR}/project/compose.yaml", *args, **options)
+
+    if guest("read WSL networking mode", "/usr/bin/wslinfo", "--networking-mode").lower() != "nat":
+        raise Blocked("read WSL networking mode: expected NAT; will not change WSL settings")
+    guest("prepare pinned BusyBox fixture", "/bin/sh", "-eu", "-s", "--", token, f"wp{token[:12]}", payload=FIXTURE)
+    guest("install signed Alpine v3.23 Docker packages", "/sbin/apk", "add", "--no-cache",
+          "--repositories-file", f"{DOCKER_DIR}/repositories", "docker-engine", "docker-cli", "docker-cli-compose",
+          "docker-cli-buildx", timeout=150)
+    print("[OK] Installed Docker packages from signed Alpine v3.23 repositories", flush=True)
+
+    try:
+        # Use the loopback userland proxy without touching shared WSL forwarding or firewall policy.
+        process = subprocess.Popen(
+            [wsl, *scope, "/usr/bin/dockerd", "--config-file", f"{DOCKER_DIR}/daemon.json", "--host", host,
+             "--pidfile", f"{DOCKER_DIR}/dockerd.pid", "--data-root", f"{DOCKER_DIR}/data",
+             "--exec-root", f"{DOCKER_DIR}/exec", "--bridge=none", "--iptables=false", "--ip6tables=false",
+             "--ip-forward=false", "--ip-masq=false", "--userland-proxy=true"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        raise Blocked("start Docker Engine: could not start scoped WSL process") from None
+
+    touched_project = False
+    verified = False
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            if process.poll() is not None:
+                raise Blocked(f"start Docker Engine: scoped process exited ({process.returncode})")
+            try:
+                engine = docker("read Docker Engine version", "version", "--format", "{{.Server.Version}}",
+                                timeout=max(0.001, min(5, deadline - time.monotonic())))
+                break
+            except Blocked:
+                if time.monotonic() >= deadline:
+                    raise Blocked("start Docker Engine: guest Unix socket did not become ready") from None
+                time.sleep(0.5)
+
+        version = VERSION.fullmatch(engine)
+        if not version or int(version[1]) < 28:
+            raise Blocked("verify Docker Engine version: expected a stable release >= 28 for loopback isolation")
+        if docker("verify Docker Engine platform", "info", "--format", "{{.OSType}}/{{.Architecture}}") != "linux/x86_64":
+            raise Blocked("verify Docker Engine platform: expected linux/x86_64")
+        plugin = docker("verify Docker Compose plugin", "compose", "version", "--short")
+        if not VERSION.fullmatch(plugin):
+            raise Blocked("verify Docker Compose plugin: expected a stable Compose version")
+        print(f"[OK] Docker Engine {engine} (linux/x86_64); Docker Compose {plugin}", flush=True)
+
+        check_compose_config(compose("check Compose configuration", "config", "--format", "json"))
+        touched_project = True
+        compose("build pinned scratch fixture", "build", timeout=120)
+        compose("start loopback fixture", "up", "--detach", "--no-build", "--pull", "never")
+        container = compose("identify Compose fixture", "ps", "--quiet", "fixture")
+        if not re.fullmatch(r"[0-9a-f]{64}", container):
+            raise Blocked("identify Compose fixture: expected a single running container")
+        port = fixture_port(docker("inspect Compose bindings", "inspect", "--format",
+                                   "{{json .NetworkSettings.Ports}}", container))
+        windows_http(port, token)
+        print("[OK] Compose fixture responded on Windows IPv4 loopback", flush=True)
+        verified = True
+    finally:
+        try:
+            if touched_project:
+                try:
+                    compose("remove Compose fixture", "down", "--timeout", "5", "--remove-orphans", "--volumes",
+                            "--rmi", "local", timeout=25)
+                finally:
+                    label = f"label=com.docker.compose.project={project}"
+                    remaining = [
+                        docker("check Compose containers removed", "ps", "--all", "--quiet", "--filter", label, timeout=10),
+                        docker("check Compose networks removed", "network", "ls", "--quiet", "--filter", label, timeout=10),
+                    ]
+                    if any(remaining):
+                        raise Blocked("check Compose cleanup: project containers or networks remain")
+        finally:
+            if process.poll() is None:
+                try:
+                    guest("stop scoped Docker Engine", "/bin/sh", "-eu", "-s", payload=STOP_DAEMON, timeout=10)
+                    if process.wait(timeout=15) != 0:
+                        raise Blocked("stop scoped Docker Engine: daemon exited unsuccessfully")
+                except subprocess.TimeoutExpired:
+                    raise Blocked("stop scoped Docker Engine: daemon did not exit") from None
+                finally:
+                    if process.poll() is None:
+                        try:
+                            process.kill()
+                            process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            raise Blocked("stop scoped Docker Engine: could not reap WSL process") from None
+            elif verified:
+                raise Blocked("stop scoped Docker Engine: daemon exited before orderly shutdown")
+
+
+def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False) -> str:
+    if docker and arch != "x86_64":
+        raise Blocked("Docker pilot supports only x86_64 Windows runners")
     archive = download_rootfs(arch, directory)
     name = f"wpmmcc-ci-wsl2-{uuid.uuid4().hex}"
     guest = directory / "guest"
@@ -70,6 +289,8 @@ def probe(wsl: str, arch: str, directory: pathlib.Path) -> str:
         kernel = command(wsl, "read WSL2 kernel", "--distribution", name, "--exec", "/bin/busybox", "uname", "-r")
         if machine != arch or not KERNEL_RELEASE.fullmatch(kernel):
             raise Blocked("booted guest did not report the matching architecture and a WSL2 kernel")
+        if docker:
+            docker_probe(wsl, name)
         return kernel
     finally:
         try:
@@ -84,7 +305,11 @@ def probe(wsl: str, arch: str, directory: pathlib.Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("architecture", choices=ROOTFS_SHA256)
-    expected = parser.parse_args().architecture
+    parser.add_argument("--docker", action="store_true", help="also verify Docker, Compose, and Windows loopback (x86_64 only)")
+    args = parser.parse_args()
+    expected = args.architecture
+    if args.docker and expected != "x86_64":
+        parser.error("--docker requires x86_64")
     actual = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
     wsl = shutil.which("wsl.exe")
     if os.name != "nt" or actual != expected or not wsl:
@@ -92,14 +317,15 @@ def main() -> int:
         return 1
     try:
         with tempfile.TemporaryDirectory(prefix="wpmmcc-ci-wsl2-") as path:
-            release = probe(wsl, expected, pathlib.Path(path))
+            release = probe(wsl, expected, pathlib.Path(path), docker=args.docker)
     except Blocked as error:
         print(f"[BLOCKED] {error}")
         return 1
     except (OSError, EOFError):
         print("[BLOCKED] Could not acquire or clean up the temporary Linux rootfs")
         return 1
-    print(f"[PASS] Local WSL2 guest booted ({expected}, {release}) and was unregistered; Docker not tested")
+    result = "Docker, Compose, and Windows loopback verified" if args.docker else "Docker not tested"
+    print(f"[PASS] Local WSL2 guest booted ({expected}, {release}) and was unregistered; {result}")
     return 0
 
 
