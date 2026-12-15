@@ -823,6 +823,8 @@ export interface RuntimeInstallReportDto {
 
 export interface WizardTemplatePrefill {
   mode: "none" | "official" | "cloud" | "local" | "git";
+  gitUrl?: string;
+  openEnvironment?: boolean;
   profile?: string | null;
   primaryCategory?: string | null;
   category?: string | null;

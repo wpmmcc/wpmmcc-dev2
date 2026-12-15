@@ -1246,6 +1246,13 @@ pub struct TemplateMigrations {
 /// Alias for declarative template migration manifest passed via `CommandRequest::TemplatePack` (`R-10`).
 pub type TemplateMigrationManifest = TemplateMigrations;
 
+/// Explicit reusable project snapshot instead of the legacy skeleton switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, JsonSchema)]
+pub struct TemplatePackContent {
+    pub include_docs_config: bool,
+    pub include_task_data: bool,
+}
+
 /// Result of resetting the TOFU template registry public-key pin store (`M-04`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, JsonSchema)]
 pub struct TemplateTrustResetReport {
@@ -3485,6 +3492,8 @@ pub enum CommandRequest {
         description: String,
         #[serde(default = "default_true_bool")]
         clean_skeleton: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<TemplatePackContent>,
         #[serde(default)]
         extra_managed_paths: Vec<String>,
         #[serde(default)]
@@ -5400,6 +5409,7 @@ mod tests {
                 version: "1".into(),
                 description: "d".into(),
                 clean_skeleton: true,
+                content: None,
                 extra_managed_paths: vec![],
                 migrations: None,
                 primary_category: None,
@@ -6014,7 +6024,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             legacy_pack,
-            CommandRequest::TemplatePack { migrations: None, .. }
+            CommandRequest::TemplatePack { migrations: None, content: None, clean_skeleton: true, .. }
         ));
         let mig_pack: CommandRequest = serde_json::from_value(serde_json::json!({
             "command": "template_pack",
@@ -6024,6 +6034,7 @@ mod tests {
                 "name": "Tpl",
                 "version": "2.0.0",
                 "description": "desc",
+                "content": { "include_docs_config": false, "include_task_data": true },
                 "migrations": {
                     "renames": [{ "from": "deploy/old.yml", "to": "deploy/new.yml" }]
                 }
@@ -6031,7 +6042,9 @@ mod tests {
         }))
         .unwrap();
         match mig_pack {
-            CommandRequest::TemplatePack { migrations: Some(m), .. } => {
+            CommandRequest::TemplatePack { migrations: Some(m), content: Some(content), .. } => {
+                assert!(!content.include_docs_config);
+                assert!(content.include_task_data);
                 assert_eq!(m.renames.len(), 1);
                 assert_eq!(m.renames[0].from, "deploy/old.yml");
                 assert_eq!(m.renames[0].to, "deploy/new.yml");

@@ -79,6 +79,7 @@ export interface TestingState {
   envBusyId: string | null;
   envFeedback: string | null;
   envFeedbackIsError: boolean;
+  failedEnvStart: string | null;
   envAdvisories: AdvisoryWarning[];
   missingSecretsPrompt: MissingSecretsPromptState | null;
   secretInputs: Record<string, string>;
@@ -112,6 +113,7 @@ interface ProjectTestingSlice {
   envBusyId: string | null;
   envFeedback: string | null;
   envFeedbackIsError: boolean;
+  failedEnvStart: string | null;
   envAdvisories: AdvisoryWarning[];
   missingSecretsPrompt: MissingSecretsPromptState | null;
   secretInputs: Record<string, string>;
@@ -200,6 +202,7 @@ function createEmptySlice(): ProjectTestingSlice {
     envBusyId: null,
     envFeedback: null,
     envFeedbackIsError: false,
+    failedEnvStart: null,
     envAdvisories: [],
     missingSecretsPrompt: null,
     secretInputs: {},
@@ -235,6 +238,7 @@ function resetTransientOnSwitch(slice: ProjectTestingSlice): void {
   slice.envBusyId = null;
   slice.envFeedback = null;
   slice.envFeedbackIsError = false;
+  slice.failedEnvStart = null;
   slice.envAdvisories = [];
   slice.missingSecretsPrompt = null;
   slice.secretInputs = {};
@@ -313,6 +317,7 @@ export function createTestingController(
       envBusyId: slice.envBusyId,
       envFeedback: slice.envFeedback,
       envFeedbackIsError: slice.envFeedbackIsError,
+      failedEnvStart: slice.failedEnvStart,
       envAdvisories: slice.envAdvisories,
       missingSecretsPrompt: slice.missingSecretsPrompt,
       secretInputs: slice.secretInputs,
@@ -800,6 +805,7 @@ export function createTestingController(
     slice.envBusyId = `${serviceId}:${action}`;
     slice.envFeedback = null;
     slice.envFeedbackIsError = false;
+    slice.failedEnvStart = null;
     slice.envAdvisories = [];
     slice.secretPanelError = null;
     publishIfCurrent(targetDir);
@@ -827,6 +833,7 @@ export function createTestingController(
           message: errMessage,
         });
         if (action === "up") {
+          slice.failedEnvStart = serviceId;
           const missingKeys = extractMissingComposeSecrets(errMessage);
           if (missingKeys.length > 0) {
             const promptSeq = ++slice.secretPromptSeq;
@@ -895,6 +902,7 @@ export function createTestingController(
         actionSeq === slice.envActionSeq
       ) {
         slice.envFeedbackIsError = true;
+        if (action === "up") slice.failedEnvStart = serviceId;
         slice.envFeedback = tr("envActionFailed", {
           serviceId,
           action,

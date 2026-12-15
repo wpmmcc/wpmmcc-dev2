@@ -1325,12 +1325,22 @@ export default function WorkspaceSafetyTab({
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700">
               <input
                 type="checkbox"
-                data-testid="template-pack-clean-skeleton"
-                checked={state.packCleanSkeleton}
-                onChange={(e) => controller.setPackCleanSkeleton(e.target.checked)}
+                data-testid="template-pack-include-docs-config"
+                checked={state.packIncludeDocsConfig}
+                onChange={(e) => controller.setPackIncludeDocsConfig(e.target.checked)}
                 className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
               />
-              <span>{t("safetyTplCleanSkeleton")}</span>
+              <span>{t("safetyTplIncludeDocsConfig")}</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700">
+              <input
+                type="checkbox"
+                data-testid="template-pack-include-task-data"
+                checked={state.packIncludeTaskData}
+                onChange={(e) => controller.setPackIncludeTaskData(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>{t("safetyTplIncludeTaskData")}</span>
             </label>
             <input
               data-testid="template-pack-extra-managed"

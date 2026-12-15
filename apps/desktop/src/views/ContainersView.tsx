@@ -1,11 +1,17 @@
 import { Container, Square } from "lucide-react";
+import type { HardwareReport_Serialize } from "../bindings";
 import { useI18n } from "../i18n";
-import type { RunningServiceSummaryDto } from "../services/bridge";
+import type { IndexedProjectDto, RunningServiceSummaryDto } from "../services/bridge";
 import TipBanner from "../shell/TipBanner";
-import { Button, EmptyHint, Panel, PanelHeader } from "../shell/primitives";
+import { Badge, Button, EmptyHint, Panel, PanelHeader } from "../shell/primitives";
 import { ComposeAddresses, ComposeStatus } from "./ComposeRuntime";
 
 interface Props {
+  projects: readonly IndexedProjectDto[];
+  dockerStatus: HardwareReport_Serialize["docker_status"];
+  onCreateProject: () => void;
+  onOpenEngineSettings: () => void;
+  onOpenServers: () => void;
   runningServices: readonly RunningServiceSummaryDto[];
   stoppingServices: boolean;
   servicesNotice: string | null;
@@ -16,6 +22,11 @@ interface Props {
 
 /** T04 global Containers rail — running services / compose list with ownership badges. */
 export default function ContainersView({
+  projects,
+  dockerStatus,
+  onCreateProject,
+  onOpenEngineSettings,
+  onOpenServers,
   runningServices,
   stoppingServices,
   servicesNotice,
@@ -24,6 +35,14 @@ export default function ContainersView({
   onSelectProjectDir,
 }: Props) {
   const { t } = useI18n();
+  const availableProjects = projects.filter((project) => project.exists_on_disk);
+  const engineStatus = !dockerStatus
+    ? "runtimeUnknown"
+    : dockerStatus.daemon_reachable
+      ? "dockerStatusReadyBadge"
+      : dockerStatus.cli_available
+        ? "dockerStatusStoppedBadge"
+        : "dockerStatusMissingBadge";
 
   const handleStopAll = () => {
     if (!window.confirm(t("containersStopAllConfirm"))) return;
@@ -33,6 +52,49 @@ export default function ContainersView({
   return (
     <div className="mx-auto max-w-6xl space-y-4" data-testid="containers-workbench">
       <TipBanner id="containers">{t("tipContainers")}</TipBanner>
+      <Panel>
+        <PanelHeader
+          title={t("containersManageEnvsTitle")}
+          desc={t("containersManageEnvsDesc")}
+          action={
+            <Badge tone={dockerStatus?.daemon_reachable ? "good" : "neutral"}>
+              {t(engineStatus)}
+            </Badge>
+          }
+        />
+        <div className="flex flex-wrap items-center gap-2 p-4">
+          {availableProjects.length > 0 ? (
+            <label className="flex items-center gap-2 text-xs">
+              {t("containersOpenProjectEnv")}
+              <select
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) onSelectProjectDir(event.target.value);
+                }}
+                className="max-w-64 rounded-md border border-ink-200 px-2 py-1"
+              >
+                <option value="" disabled>{t("containersChooseProject")}</option>
+                {availableProjects.map((project) => (
+                  <option key={project.project_id} value={project.root_path}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="text-xs text-ink-600">{t("containersNoIndexedProject")}</p>
+          )}
+          <Button size="sm" onClick={onCreateProject}>
+            {t("containersCreateProject")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onOpenEngineSettings}>
+            {t("machineTabDocker")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onOpenServers}>
+            {t("containersOpenRemoteTargets")}
+          </Button>
+        </div>
+      </Panel>
       <p className="px-1 text-[11px] text-slate-600" data-testid="containers-demo-hint">
         {t("containersStopDemoHint")}
       </p>

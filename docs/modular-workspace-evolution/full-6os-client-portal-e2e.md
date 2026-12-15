@@ -4,7 +4,7 @@
 |---|---|
 | Workflow | `.github/workflows/full-6os-client-portal-e2e.yml` |
 | Orchestrator | `scripts/run-6os-client-portal-deep.py` |
-| 触发 | `workflow_dispatch` + 每日 `30 4 * * *` UTC |
+| 触发 | `workflow_dispatch`（dev2 不启用定时任务，也不随提交自动运行其他测试流程） |
 | 边界 | **不含**生产签名/真实支付/公网 NAT |
 
 ## 六个 Runner（与发包矩阵对齐）
@@ -12,11 +12,11 @@
 | name | runs-on | 客户端打包 | 同机官网 | 客户端深入 |
 |---|---|---|---|---|
 | win-x64 | `windows-latest` | NSIS verify bundle | Chrome CDP + cloud-api + dist | smoke + Fit/Skills + beginner |
-| win-arm64 | `windows-11-arm` | NSIS | 同上 | 同上 |
+| win-arm64 | `windows-11-arm` | NSIS | portal 静态构建，跳过 CDP | 同上 |
 | darwin-x64 | `macos-15-intel` | macOS bundle | 同上 | + **native ui-e2e 窗口** |
-| darwin-arm64 | `macos-latest` | macOS bundle | 同上 | + **native ui-e2e 窗口** |
+| darwin-arm64 | `macos-latest` | macOS bundle | portal 静态构建，跳过 CDP | + **native ui-e2e 窗口** |
 | linux-x64 | `ubuntu-22.04` | `.deb` | Chromium CDP + Xvfb | smoke + Fit/Skills + beginner |
-| linux-arm64 | `ubuntu-24.04-arm` | `.deb` | 同上 | 同上 |
+| linux-arm64 | `ubuntu-24.04-arm` | `.deb` | portal 静态构建，跳过 CDP | 同上 |
 
 ## 同机「官网 ↔ 客户端」模型
 
@@ -33,5 +33,5 @@
 ## 派发
 
 ```bash
-gh workflow run "Full 6-OS Client + Portal Deep E2E" --ref test/compose-inventory-runner
+gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 --ref main
 ```

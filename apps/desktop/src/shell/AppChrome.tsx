@@ -28,8 +28,6 @@ interface Props {
 const SHORT_LABEL: Record<GlobalViewId, MessageKey> = {
   home: "shellActivityShortHome",
   templates: "shellActivityShortTemplates",
-  skills: "shellActivityShortSkills",
-  machine: "shellActivityShortMachine",
   containers: "shellActivityShortContainers",
   servers: "shellActivityShortServers",
   agents: "shellActivityShortAgents",

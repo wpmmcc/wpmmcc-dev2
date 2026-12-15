@@ -4611,6 +4611,7 @@ impl CommandBus {
                 version,
                 description,
                 clean_skeleton,
+                content,
                 extra_managed_paths,
                 migrations,
                 primary_category,
@@ -4625,6 +4626,7 @@ impl CommandBus {
                         Ok(key_bytes) => {
                             let pack_opts = TemplatePackOptions {
                                 clean_skeleton,
+                                content,
                                 extra_managed_paths,
                                 include_deploy_managed: true,
                                 migrations: validated_migrations,
@@ -20258,6 +20260,7 @@ mod tests {
                     version: "1.0.0".into(),
                     description: "Demo starter".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec![],
                     migrations: None,
                     primary_category: None,
@@ -28916,6 +28919,7 @@ profile = "script"
                     version: "1.0.0".into(),
                     description: "v1".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/Caddyfile".into()],
                     migrations: None,
                     primary_category: None,
@@ -28958,6 +28962,7 @@ profile = "script"
                     version: "1.1.0".into(),
                     description: "v2".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/Caddyfile".into()],
                     migrations: None,
                     primary_category: None,
@@ -30593,6 +30598,7 @@ prepare_cmd = "echo \"api:$PORT:$WPMMCC_PORT:$WPMMCC_SERVICE_ID\""
                     version: "1.0.0".into(),
                     description: "v1".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/old.yml".into()],
                     migrations: Some(TemplateMigrationManifest {
                         renames: vec![wpmmcc_protocol::TemplateRenameRule {
@@ -30620,6 +30626,7 @@ prepare_cmd = "echo \"api:$PORT:$WPMMCC_PORT:$WPMMCC_SERVICE_ID\""
                     version: "1.0.0".into(),
                     description: "v1".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/old.yml".into()],
                     migrations: Some(TemplateMigrationManifest {
                         renames: vec![wpmmcc_protocol::TemplateRenameRule {
@@ -30647,6 +30654,7 @@ prepare_cmd = "echo \"api:$PORT:$WPMMCC_PORT:$WPMMCC_SERVICE_ID\""
                     version: "1.0.0".into(),
                     description: "v1".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/old.yml".into()],
                     migrations: None,
                     primary_category: None,
@@ -30686,6 +30694,7 @@ prepare_cmd = "echo \"api:$PORT:$WPMMCC_PORT:$WPMMCC_SERVICE_ID\""
                     version: "2.0.0".into(),
                     description: "v2".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec!["deploy/new.yml".into()],
                     migrations: Some(TemplateMigrationManifest {
                         renames: vec![wpmmcc_protocol::TemplateRenameRule {
@@ -32408,6 +32417,7 @@ compose_service = "db"
                     version: "1.0.0".into(),
                     description: "MCP + Vector DB starter".into(),
                     clean_skeleton: true,
+                    content: None,
                     extra_managed_paths: vec![],
                     migrations: None,
                     primary_category: Some("ai-agents".into()),

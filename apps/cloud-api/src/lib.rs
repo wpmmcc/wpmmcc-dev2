@@ -13,6 +13,7 @@ pub mod security;
 pub mod storage;
 pub mod template_scan;
 pub mod templates;
+mod trial_quote;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1007,6 +1008,15 @@ pub fn build_router(state: CloudState) -> Router {
         )
         .layer(DefaultBodyLimit::disable()); // The upload middleware bounds the stream instead.
 
+    let trial_quotes = if state.allow_mock_checkout_fallback {
+        Router::new().route(
+            "/v1/billing/trial-quote",
+            post(trial_quote::trial_quote).layer(DefaultBodyLimit::max(1024)),
+        )
+    } else {
+        Router::new()
+    };
+
     Router::new()
         .route("/health", get(health))
         .route("/metrics", get(prometheus_metrics))
@@ -1057,6 +1067,7 @@ pub fn build_router(state: CloudState) -> Router {
         .route("/v1/account/delete", post(auth::delete_account))
         .route("/v1/account", delete(auth::delete_account))
         // Commercial Billing, Receipts & Relay Metering
+        .merge(trial_quotes)
         .route("/v1/billing/checkout", post(billing::checkout))
         .route("/v1/billing/orders", get(billing::list_orders))
         .route(
@@ -1610,6 +1621,60 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn trial_quote_http_is_opt_in_read_only_and_validates_inputs() {
+        let (_dir, state, base, server) = spawn_cloud("trial-quote").await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let path = "/v1/billing/trial-quote";
+        let project = serde_json::json!({
+            "kind": "project", "currency": "USD", "seats": 2,
+            "modules": ["dev", "project_template", "dev"],
+        });
+        let cny_project = serde_json::json!({
+            "kind": "project", "currency": "CNY", "seats": 1000,
+            "modules": ["dev", "test", "preview", "deploy", "project_template"],
+        });
+        for (payload, expected) in [
+            (project.clone(), 1_200),
+            (cny_project.clone(), 5_902_000),
+            (serde_json::json!({"kind":"traffic","currency":"USD","gigabytes":1}), 20),
+            (serde_json::json!({"kind":"traffic","currency":"CNY","gigabytes":100000}), 15_000_000),
+        ] {
+            let resp = client.post(format!("{base}{path}")).json(&payload).send().await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = resp.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(body, serde_json::json!({"currency": payload["currency"], "amount_minor": expected}));
+        }
+        for payload in [
+            serde_json::json!({"kind":"project","currency":"USD","seats":0,"modules":["dev"]}),
+            serde_json::json!({"kind":"project","currency":"USD","seats":1001,"modules":["dev"]}),
+            serde_json::json!({"kind":"project","currency":"USD","seats":1,"modules":[]}),
+            serde_json::json!({"kind":"project","currency":"USD","seats":1,"modules":["unknown"]}),
+            serde_json::json!({"kind":"traffic","currency":"EUR","gigabytes":1}),
+            serde_json::json!({"kind":"traffic","currency":"USD","gigabytes":0}),
+            serde_json::json!({"kind":"traffic","currency":"USD","gigabytes":100001}),
+            serde_json::json!({"kind":"traffic","currency":"USD","gigabytes":1.5}),
+            serde_json::json!({"kind":"traffic","currency":"USD","gigabytes":1,"amount_minor":1}),
+        ] {
+            let resp = client.post(format!("{base}{path}")).json(&payload).send().await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{payload}");
+        }
+        let count: i64 = state.db.conn.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM billing_orders", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        server.abort();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let disabled_addr = listener.local_addr().unwrap();
+        let disabled = tokio::spawn(async move {
+            axum::serve(listener, build_router(state.with_allow_mock_checkout_fallback(false))
+                .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+        });
+        let resp = client.post(format!("http://{disabled_addr}{path}")).json(&project).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        disabled.abort();
     }
 
     async fn spawn_cloud(label: &str) -> (TempDir, CloudState, String, tokio::task::JoinHandle<()>) {
@@ -17721,8 +17786,8 @@ mod tests {
         let router_ops = extract_axum_router_operations(lib_src);
         let router_paths: std::collections::BTreeSet<String> =
             router_ops.iter().map(|(_, p)| p.clone()).collect();
-        assert_eq!(router_paths.len(), 94, "expected 94 Axum route paths");
-        assert_eq!(router_ops.len(), 104, "expected 104 Axum HTTP operations");
+        assert_eq!(router_paths.len(), 95, "expected 95 Axum route paths");
+        assert_eq!(router_ops.len(), 105, "expected 105 Axum HTTP operations");
 
         let paths_map = doc
             .get("paths")

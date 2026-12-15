@@ -18,8 +18,10 @@ import {
   fetchProjectInvitations,
   fetchSharedProjectMembers,
   inviteSharedProjectMember,
+  leaveSharedProject,
   removeSharedProjectMember,
   revokeSharedProjectInvitation,
+  transferSharedProjectOwnership,
   type PortalMe,
   type PortalSharedProject,
   type SharedProjectInvitationItem,
@@ -34,6 +36,17 @@ interface Props {
   sharedProjects: PortalSharedProject[];
   onRefreshProjects: () => Promise<void>;
   onNotify: (message: string, tone?: "success" | "error" | "info") => void;
+}
+
+type MemberAction =
+  | { kind: "leave"; projectId: string }
+  | { kind: "transfer" | "remove"; projectId: string; member: SharedProjectMemberItem };
+
+interface MemberList {
+  projectId: string;
+  signal: AbortSignal;
+  members: SharedProjectMemberItem[];
+  invitations: SharedProjectInvitationItem[];
 }
 
 export default function SharedProjectsPanel({
@@ -53,16 +66,13 @@ export default function SharedProjectsPanel({
   const [busyInvite, setBusyInvite] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Member list, project invitations & removal state
   const [managingProjectId, setManagingProjectId] = useState<string | null>(null);
-  const [membersByProject, setMembersByProject] = useState<
-    Record<string, SharedProjectMemberItem[]>
-  >({});
-  const [projectInvitationsByProject, setProjectInvitationsByProject] = useState<
-    Record<string, SharedProjectInvitationItem[]>
-  >({});
+  const [memberList, setMemberList] = useState<MemberList | null>(null);
   const [loadingMembers, setLoadingMembers] = useState(false);
-  const [removingUserId, setRemovingUserId] = useState<string | null>(null);
+  const memberLoadVersion = useRef(0);
+  const [confirmAction, setConfirmAction] = useState<MemberAction | null>(null);
+  const memberActionLock = useRef(false);
+  const [savingMemberAction, setSavingMemberAction] = useState(false);
   const [revokingInvitationId, setRevokingInvitationId] = useState<string | null>(null);
 
   // K29: Incoming invitations inbox ("我的协作邀请")
@@ -76,6 +86,17 @@ export default function SharedProjectsPanel({
 
   const managedProject =
     sharedProjects.find((p) => p.shared_project_id === managingProjectId) ?? null;
+  const currentList =
+    memberList && !memberList.signal.aborted && memberList.projectId === managingProjectId
+      ? memberList
+      : null;
+  const members = currentList?.members ?? [];
+  const memberRole = members.find((member) => member.user_id === me?.user_id)?.role;
+  const isOwner = memberRole === "owner";
+  const memberControlsBusy = savingMemberAction || busyInvite || revokingInvitationId !== null;
+  const confirmation = confirmAction?.projectId === managingProjectId && currentList
+    ? confirmAction
+    : null;
 
   const loadMyInvitations = useCallback(async () => {
     if (!token) {
@@ -121,35 +142,35 @@ export default function SharedProjectsPanel({
       onNotify("请先登录账号后再查看共享项目成员。", "error");
       return;
     }
+    const signal = getSessionSignal(token, apiBase);
+    if (signal.aborted) return;
+    const version = ++memberLoadVersion.current;
+    const isCurrent = () => !signal.aborted && memberLoadVersion.current === version;
+    setConfirmAction(null);
+    setMemberList(null);
     setLoadingMembers(true);
     try {
-      const resp = await fetchSharedProjectMembers(apiBase, token, projectId);
-      setMembersByProject((prev) => ({
-        ...prev,
-        [projectId]: resp.members,
-      }));
-      const proj = sharedProjects.find((p) => p.shared_project_id === projectId);
-      const isOwner =
-        proj?.my_role === "owner" ||
-        (!!me?.user_id && proj?.owner_user_id === me.user_id);
-      if (isOwner) {
+      const resp = await fetchSharedProjectMembers(apiBase, token, projectId, signal);
+      if (!isCurrent()) return;
+      let invitations: SharedProjectInvitationItem[] = [];
+      if (resp.members.some((member) => member.user_id === me?.user_id && member.role === "owner")) {
         try {
-          const sentInvites = await fetchProjectInvitations(apiBase, token, projectId);
-          setProjectInvitationsByProject((prev) => ({
-            ...prev,
-            [projectId]: sentInvites,
-          }));
-        } catch {
-          // Non-owner or transient error: ignore sent invitations fetch
+          invitations = await fetchProjectInvitations(apiBase, token, projectId, signal);
+        } catch (err) {
+          if (isCurrent()) {
+            onNotify(err instanceof Error ? `加载已发邀请失败：${err.message}` : "加载已发邀请失败", "error");
+          }
         }
       }
+      if (isCurrent()) setMemberList({ projectId, signal, members: resp.members, invitations });
     } catch (err) {
+      if (!isCurrent()) return;
       onNotify(
         err instanceof Error ? "加载共享项目成员列表失败：" + err.message : "加载共享项目成员列表失败",
         "error"
       );
     } finally {
-      setLoadingMembers(false);
+      if (memberLoadVersion.current === version) setLoadingMembers(false);
     }
   };
 
@@ -216,7 +237,7 @@ export default function SharedProjectsPanel({
   const handleToggleManageMembers = async (sp: PortalSharedProject) => {
     const projectId = sp.shared_project_id;
     if (managingProjectId === projectId) {
-      setManagingProjectId(null);
+      closeMemberList();
       return;
     }
     setSelectedSharedId(projectId);
@@ -224,26 +245,51 @@ export default function SharedProjectsPanel({
     await loadProjectMembers(projectId);
   };
 
-  const handleRemoveMember = async (
-    projectId: string,
-    member: SharedProjectMemberItem
-  ) => {
-    if (!token) {
-      onNotify("请先登录账号后再管理共享项目成员。", "error");
-      return;
-    }
-    setRemovingUserId(member.user_id);
+  const closeMemberList = () => {
+    memberLoadVersion.current += 1;
+    setManagingProjectId(null);
+    setMemberList(null);
+    setLoadingMembers(false);
+    setConfirmAction(null);
+  };
+
+  const handleConfirmMemberAction = async () => {
+    if (!confirmation || !token || memberControlsBusy || memberActionLock.current) return;
+    const { projectId, kind } = confirmation;
+    const signal = getSessionSignal(token, apiBase);
+    if (signal.aborted) return;
+    if (kind === "leave" ? memberRole !== "collaborator" : !isOwner) return;
+    memberActionLock.current = true;
+    setSavingMemberAction(true);
     try {
-      await removeSharedProjectMember(apiBase, token, projectId, member.user_id);
-      onNotify(
-        `已将成员 ${member.email || member.user_id} 移出共享项目 ${projectId}。`,
-        "success"
-      );
-      await Promise.all([loadProjectMembers(projectId), onRefreshProjects()]);
+      if (kind === "leave") {
+        await leaveSharedProject(apiBase, token, projectId, signal);
+      } else if (kind === "transfer") {
+        await transferSharedProjectOwnership(apiBase, token, projectId, confirmation.member.user_id, signal);
+      } else {
+        await removeSharedProjectMember(apiBase, token, projectId, confirmation.member.user_id, signal);
+      }
+      if (signal.aborted) return;
+      setConfirmAction(null);
+      if (kind === "leave") {
+        closeMemberList();
+        setSelectedSharedId((id) => id === projectId ? "" : id);
+      }
+      const message = kind === "transfer"
+        ? "已转移项目所有权；您现在是协作者。"
+        : kind === "leave" ? "已退出共享项目。" : "已移除项目成员。";
+      onNotify(`${message} 留在项目中的成员下次同步时需要更新密钥。`, "success");
+      await Promise.all([
+        kind === "leave" ? undefined : loadProjectMembers(projectId),
+        onRefreshProjects(),
+      ]);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "移除项目成员失败", "error");
+      if (signal.aborted) return;
+      await loadProjectMembers(projectId);
+      if (!signal.aborted) onNotify(err instanceof Error ? err.message : "更新共享项目成员失败", "error");
     } finally {
-      setRemovingUserId(null);
+      memberActionLock.current = false;
+      setSavingMemberAction(false);
     }
   };
 
@@ -390,7 +436,7 @@ export default function SharedProjectsPanel({
           />
           <button
             type="button"
-            disabled={busyInvite}
+            disabled={memberControlsBusy || confirmation !== null}
             onClick={() => void handleSendInvitation()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50"
           >
@@ -554,6 +600,8 @@ export default function SharedProjectsPanel({
                     </button>
                     <button
                       type="button"
+                      disabled={memberControlsBusy}
+                      aria-label={`管理「${sp.name}」的成员`}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleToggleManageMembers(sp);
@@ -590,17 +638,27 @@ export default function SharedProjectsPanel({
                   <span className="font-mono">{managedProject.shared_project_id}</span>)
                 </span>
                 <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 shadow-sm">
-                  我的角色：{managedProject.my_role}
+                  我的角色：{memberRole ?? managedProject.my_role}
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                查看已加入的协作成员与在线 P2P Node ID；项目所有者 (owner) 可移除非所有者成员。
+                共享项目角色与组织角色、已购席位分开。所有者可移除成员或向符合条件的协作者转移所有权。
               </p>
             </div>
             <div className="flex items-center gap-1.5">
+              {memberRole === "collaborator" && (
+                <button
+                  type="button"
+                  disabled={memberControlsBusy || confirmation !== null}
+                  onClick={() => setConfirmAction({ kind: "leave", projectId: managedProject.shared_project_id })}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-slate-700 disabled:opacity-50"
+                >
+                  退出共享项目
+                </button>
+              )}
               <button
                 type="button"
-                disabled={loadingMembers}
+                disabled={loadingMembers || memberControlsBusy}
                 onClick={() => void loadProjectMembers(managedProject.shared_project_id)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
               >
@@ -611,7 +669,8 @@ export default function SharedProjectsPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setManagingProjectId(null)}
+                disabled={memberControlsBusy}
+                onClick={closeMemberList}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
                 aria-label="关闭成员管理面板"
               >
@@ -620,19 +679,37 @@ export default function SharedProjectsPanel({
             </div>
           </div>
 
-          {(() => {
-            const members =
-              membersByProject[managedProject.shared_project_id] ?? [];
-            const isOwner =
-              managedProject.my_role === "owner" ||
-              (!!me?.user_id && managedProject.owner_user_id === me.user_id);
+          {confirmation && (
+            <div role="group" aria-label="确认成员操作" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <p>
+                {confirmation.kind === "leave"
+                  ? `退出「${managedProject.name}」后，您将失去项目协作访问权。`
+                  : confirmation.kind === "transfer"
+                    ? `将「${managedProject.name}」的所有权转给 ${confirmation.member.email || confirmation.member.user_id} 后，您将成为协作者。对方须有有效付费席位。`
+                    : `从「${managedProject.name}」移除 ${confirmation.member.email || confirmation.member.user_id} 后，对方将失去项目协作访问权。`}
+                留在项目中的成员下次同步时需要更新密钥。
+              </p>
+              <div className="flex gap-2">
+                <button type="button" disabled={savingMemberAction} onClick={() => setConfirmAction(null)} className="rounded-md border bg-white px-2.5 py-1">
+                  取消
+                </button>
+                <button type="button" disabled={savingMemberAction} onClick={() => void handleConfirmMemberAction()} className="rounded-md bg-rose-700 px-2.5 py-1 font-medium text-white disabled:opacity-50">
+                  {savingMemberAction ? "提交中..." : confirmation.kind === "leave" ? "确认退出" : confirmation.kind === "transfer" ? "确认转移" : "确认移除"}
+                </button>
+              </div>
+            </div>
+          )}
 
+          {(() => {
             if (loadingMembers && members.length === 0) {
               return (
                 <div className="rounded-lg border border-slate-200 bg-white p-4 text-center text-slate-500">
                   正在加载共享项目成员列表...
                 </div>
               );
+            }
+            if (!currentList) {
+              return <p className="text-slate-500">未取得成员列表，可点击「刷新成员」重试。</p>;
             }
             if (members.length === 0) {
               return (
@@ -658,8 +735,7 @@ export default function SharedProjectsPanel({
                       const canRemove =
                         isOwner &&
                         member.role !== "owner" &&
-                        member.user_id !== managedProject.owner_user_id;
-                      const isRemoving = removingUserId === member.user_id;
+                        member.user_id !== me?.user_id;
                       return (
                         <tr key={member.user_id} className="hover:bg-slate-50">
                           <td className="px-3 py-2 font-medium text-slate-900">
@@ -690,20 +766,27 @@ export default function SharedProjectsPanel({
                           </td>
                           <td className="px-3 py-2 text-right">
                             {canRemove ? (
-                              <button
-                                type="button"
-                                disabled={isRemoving}
-                                onClick={() =>
-                                  void handleRemoveMember(
-                                    managedProject.shared_project_id,
-                                    member
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                              >
-                                <UserMinus className="h-3 w-3" />
-                                {isRemoving ? "移除中..." : "移除成员"}
-                              </button>
+                              <div className="flex flex-wrap justify-end gap-1.5">
+                                {member.role === "collaborator" && (
+                                  <button
+                                    type="button"
+                                    disabled={memberControlsBusy || confirmation !== null}
+                                    onClick={() => setConfirmAction({ kind: "transfer", projectId: managedProject.shared_project_id, member })}
+                                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                  >
+                                    转移所有权
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={memberControlsBusy || confirmation !== null}
+                                  onClick={() => setConfirmAction({ kind: "remove", projectId: managedProject.shared_project_id, member })}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  <UserMinus className="h-3 w-3" />
+                                  移除成员
+                                </button>
+                              </div>
                             ) : (
                               <span className="text-[11px] text-slate-400">
                                 {member.role === "owner"
@@ -723,11 +806,7 @@ export default function SharedProjectsPanel({
 
           {/* Owner view of sent invitations for this project */}
           {(() => {
-            const isOwner =
-              managedProject.my_role === "owner" ||
-              (!!me?.user_id && managedProject.owner_user_id === me.user_id);
-            const sentInvites =
-              projectInvitationsByProject[managedProject.shared_project_id] ?? [];
+            const sentInvites = currentList?.invitations ?? [];
             if (!isOwner || sentInvites.length === 0) {
               return null;
             }
@@ -756,7 +835,7 @@ export default function SharedProjectsPanel({
                       {inv.status === "pending" && (
                         <button
                           type="button"
-                          disabled={revokingInvitationId === inv.invitation_id}
+                          disabled={memberControlsBusy || confirmation !== null}
                           onClick={() =>
                             void handleRevokeSentInvitation(
                               managedProject.shared_project_id,

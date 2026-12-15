@@ -494,6 +494,7 @@ export type CommandRequest_Deserialize = { command: "hw_doctor" } | { command: "
 	version: string,
 	description: string,
 	clean_skeleton?: boolean,
+	content?: TemplatePackContent | null,
 	extra_managed_paths?: string[],
 	migrations?: TemplateMigrations_Deserialize | null,
 	primary_category?: string | null,
@@ -1042,6 +1043,7 @@ export type CommandRequest_Serialize = { command: "hw_doctor" } | { command: "mi
 	version: string,
 	description: string,
 	clean_skeleton: boolean,
+	content?: TemplatePackContent,
 	extra_managed_paths: string[],
 	migrations: TemplateMigrations_Serialize | null,
 	primary_category: string | null,
@@ -3108,6 +3110,12 @@ export type TemplateMigrations_Deserialize = {
 /**  Optional declarative migration rules stored inside `.tplpkg` (`template.json`). */
 export type TemplateMigrations_Serialize = {
 	renames: TemplateRenameRule[],
+};
+
+/**  Explicit reusable project snapshot instead of the legacy skeleton switch. */
+export type TemplatePackContent = {
+	include_docs_config: boolean,
+	include_task_data: boolean,
 };
 
 /**  Declarative path rename rule in `template.json` (`migrations.renames[]`). */

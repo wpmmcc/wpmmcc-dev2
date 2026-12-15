@@ -98,6 +98,7 @@ flowchart LR
      * **组织模型**：`organizations` / `org_members`（`owner`|`admin`|`member`|`guest`，guest 亦占席）/ `org_invitations`；创建组织与接受邀请均要求有效席位；共享项目挂 `org_id`。
      * **废除直加成员**：旧端点 `POST /v1/shared-projects/{id}/members` 返回 **`410 Gone`**；组织与共享项目均走邀请同意制。
      * **完整邀请收件箱闭环**：组织邀请与共享项目邀请（`POST …/invitations`、收件箱、accept/decline）；对未注册、无席位或已禁用账号统一脱敏受理提示，叠加频控。
+     * **共享项目成员权限**：官网成员管理根据成员列表中的 `owner` / `collaborator` 角色显示操作。所有者可移除成员或确认将所有权转给有效付费协作者（`POST …/transfer-ownership`），转移后原所有者成为协作者。协作者可确认退出（`POST …/leave`），所有者不能直接退出。服务端校验资格并提高项目 `key_epoch`，不改组织角色、席位或订单。
   3. **席位配额仲裁器与模板/Skill 组织 ACL（`K02` / `K03`）**：
      * 硬性执行**席位**期限检查、组织级 `shared_projects ≤ 100`、成员 ⊆ 组织、设备并发 **3–5** 台及中转流量校验；支付对接海外 **Stripe** 与国内 **支付宝 RSA2 / 微信支付 v3**（按席位订阅）。
      * 模板 `visibility` 含 `free_public` / `designated_paid` / **`org`**；组织成员对 `org` 模板默认 acquire；Skill 仅组织库元数据 + 签名包 CDN 分发（**无云端执行面**）。
@@ -107,6 +108,14 @@ flowchart LR
      * 提供 Ed25519 签名的 `mirrors.json`、`agent-adapters.json` 与桌面端更新清单分发；依据区域网络策略优先调度低成本高性价比亚太/欧美中转边缘节点。
 
 ---
+
+### 本地模块计费试算
+
+在回环沙箱启用 `WPMMCC_ALLOW_MOCK_CHECKOUT_FALLBACK=1` 后，`POST /v1/billing/trial-quote`
+按 ZIP 联调价返回 USD/CNY 最小货币单位报价。`project` 请求含 `seats`（1–1000）
+和至少一项 `modules`（`dev`、`test`、`preview`、`deploy`、`project_template`），同项不重复计费；
+`traffic` 独立请求 `gigabytes`（1–100,000 的整数）。接口不写 SQLite 或 PostgreSQL，
+不创建订单、不扣款、不授予权限、不调整旧会员资格。生产模式禁止启用该开关。
 
 ## 六、现行协议实现口径说明与独立合作体验演进（2026-12-05）
 

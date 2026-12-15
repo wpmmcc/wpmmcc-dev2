@@ -89,9 +89,8 @@ function jumpLabelKey(jump: AssociatedResourceJump): MessageKey {
         return "assocResJumpAgents";
       case "settings":
         return "assocResJumpSettings";
-      case "machine":
       default:
-        return "assocResJumpMachine";
+        return "assocResJumpSettings";
     }
   }
   switch (jump.view) {
@@ -210,7 +209,7 @@ export default function AssociatedResourcesPanel({
         onGoGlobal(jump.view);
         return;
       }
-      if (jump.view === "machine" || jump.view === "containers") {
+      if (jump.view === "containers") {
         onGoMachine?.();
       }
       return;

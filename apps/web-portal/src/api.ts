@@ -404,6 +404,13 @@ export interface RemoveSharedProjectMemberResp {
   user_id?: string;
 }
 
+interface SharedProjectAccessChange {
+  ok: boolean;
+  shared_project_id: string;
+  key_rotation_required: boolean;
+  key_epoch: number;
+}
+
 export type SharedProjectInvitationStatus =
   | "pending"
   | "accepted"
@@ -1080,7 +1087,8 @@ export async function publishTemplateVersion(
 export async function fetchSharedProjectMembers(
   apiBase: string,
   token: string,
-  sharedProjectId: string
+  sharedProjectId: string,
+  signal?: AbortSignal
 ): Promise<SharedProjectMembersResp> {
   if (!token || !token.trim()) {
     throw new Error("请先登录账号后再查看共享项目成员");
@@ -1098,7 +1106,7 @@ export async function fetchSharedProjectMembers(
     apiBase,
     `/v1/shared-projects/${encodeURIComponent(cleanId)}/members`,
     token,
-    { method: "GET" }
+    { method: "GET", signal }
   );
   const members = Array.isArray(resp.members)
     ? resp.members
@@ -1116,7 +1124,8 @@ export async function removeSharedProjectMember(
   apiBase: string,
   token: string,
   sharedProjectId: string,
-  userId: string
+  userId: string,
+  signal?: AbortSignal
 ): Promise<RemoveSharedProjectMemberResp> {
   if (!token || !token.trim()) {
     throw new Error("请先登录账号后再管理共享项目成员");
@@ -1132,7 +1141,38 @@ export async function removeSharedProjectMember(
       cleanProjectId
     )}/members/${encodeURIComponent(cleanUserId)}`,
     token,
-    { method: "DELETE" }
+    { method: "DELETE", signal }
+  );
+}
+
+export function transferSharedProjectOwnership(
+  apiBase: string,
+  token: string,
+  projectId: string,
+  newOwnerUserId: string,
+  signal?: AbortSignal
+) {
+  return apiRequest<SharedProjectAccessChange & {
+    previous_owner_user_id: string;
+    new_owner_user_id: string;
+  }>(apiBase, `/v1/shared-projects/${encodeURIComponent(projectId)}/transfer-ownership`, token, {
+    method: "POST",
+    body: JSON.stringify({ new_owner_user_id: newOwnerUserId }),
+    signal,
+  });
+}
+
+export function leaveSharedProject(
+  apiBase: string,
+  token: string,
+  projectId: string,
+  signal?: AbortSignal
+) {
+  return apiRequest<SharedProjectAccessChange & { left_user_id: string }>(
+    apiBase,
+    `/v1/shared-projects/${encodeURIComponent(projectId)}/leave`,
+    token,
+    { method: "POST", signal }
   );
 }
 
@@ -1514,7 +1554,8 @@ export async function fetchMyInvitations(
 export async function fetchProjectInvitations(
   apiBase: string,
   token: string,
-  sharedProjectId: string
+  sharedProjectId: string,
+  signal?: AbortSignal
 ): Promise<SharedProjectInvitationItem[]> {
   if (!token || !token.trim()) {
     return [];
@@ -1528,7 +1569,7 @@ export async function fetchProjectInvitations(
     apiBase,
     `/v1/shared-projects/${encodeURIComponent(cleanId)}/invitations`,
     token,
-    { method: "GET" }
+    { method: "GET", signal }
   );
   return Array.isArray(resp.invitations) ? resp.invitations : [];
 }

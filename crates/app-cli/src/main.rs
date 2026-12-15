@@ -880,6 +880,12 @@ enum TemplateSub {
             action = clap::ArgAction::Set
         )]
         clean_skeleton: bool,
+        /// Explicitly include or omit author project documentation and configuration.
+        #[arg(long = "include-docs-config", num_args = 0..=1, default_missing_value = "true")]
+        include_docs_config: Option<bool>,
+        /// Include reusable task data without the original project’s live workflow state.
+        #[arg(long = "include-task-data", num_args = 0..=1, default_missing_value = "true")]
+        include_task_data: Option<bool>,
         #[arg(long = "managed-path")]
         managed_paths: Vec<String>,
         /// Optional JSON file declaring template migration rules (`{"renames":[{"from":"...","to":"..."}]}`).
@@ -2541,6 +2547,8 @@ fn build_command_request(command: Commands) -> Result<CommandRequest, (&'static 
                 version,
                 description,
                 clean_skeleton,
+                include_docs_config,
+                include_task_data,
                 managed_paths,
                 migrations_file,
                 primary_category,
@@ -2557,6 +2565,14 @@ fn build_command_request(command: Commands) -> Result<CommandRequest, (&'static 
                     version,
                     description,
                     clean_skeleton,
+                    content: if include_docs_config.is_some() || include_task_data.is_some() {
+                        Some(wpmmcc_protocol::TemplatePackContent {
+                            include_docs_config: include_docs_config.unwrap_or(true),
+                            include_task_data: include_task_data.unwrap_or(false),
+                        })
+                    } else {
+                        None
+                    },
                     extra_managed_paths: managed_paths,
                     migrations,
                     primary_category,
@@ -4326,6 +4342,36 @@ mod tests {
             CommandRequest::P2pSyncPack {
                 use_baseline: Some(false),
                 ..
+            }
+        ));
+    }
+
+    #[test]
+    fn template_pack_content_flags_override_legacy_skeleton_independently() {
+        let base = ["wpmmcc-dev", "template", "pack", "--output", "/tmp/out.tplpkg",
+            "--id", "fixture", "--name", "Fixture"];
+        let request = |flags: &[&str]| {
+            let args = base.iter().chain(flags).copied();
+            build_command_request(Cli::try_parse_from(args).unwrap().command).unwrap()
+        };
+        assert!(matches!(
+            request(&[]),
+            CommandRequest::TemplatePack { content: None, clean_skeleton: true, .. }
+        ));
+        assert!(matches!(
+            request(&["--include-docs-config=false", "--include-task-data=true"]),
+            CommandRequest::TemplatePack {
+                content: Some(wpmmcc_protocol::TemplatePackContent {
+                    include_docs_config: false, include_task_data: true,
+                }), ..
+            }
+        ));
+        assert!(matches!(
+            request(&["--include-task-data"]),
+            CommandRequest::TemplatePack {
+                content: Some(wpmmcc_protocol::TemplatePackContent {
+                    include_docs_config: true, include_task_data: true,
+                }), ..
             }
         ));
     }

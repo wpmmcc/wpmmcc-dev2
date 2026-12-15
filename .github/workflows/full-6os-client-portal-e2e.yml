@@ -9,8 +9,6 @@ name: Full 6-OS Client + Portal Deep E2E
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "30 4 * * *"
 
 concurrency:
   group: full-6os-client-portal-${{ github.ref }}
@@ -70,6 +68,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node & pnpm
         uses: pnpm/action-setup@v4

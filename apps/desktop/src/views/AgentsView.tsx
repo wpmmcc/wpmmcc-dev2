@@ -1,16 +1,20 @@
 import { Bot, ExternalLink } from "lucide-react";
+import type { HardwareReport_Serialize } from "../bindings";
 import IssuesAgentsTab from "../components/IssuesAgentsTab";
 import { useI18n } from "../i18n";
 import TipBanner from "../shell/TipBanner";
-import { Panel, PanelHeader } from "../shell/primitives";
+import { Badge, Button, Panel, PanelHeader } from "../shell/primitives";
 
 interface Props {
   projectDir: string;
   refreshToken: number;
+  tools: readonly HardwareReport_Serialize["tools"][number][];
+  probingTools: boolean;
+  onProbeTools: () => void;
 }
 
 /** T04 global Agents rail — Detect → Install (explicit confirm) → MCP. */
-export default function AgentsView({ projectDir, refreshToken }: Props) {
+export default function AgentsView({ projectDir, refreshToken, tools, probingTools, onProbeTools }: Props) {
   const { t } = useI18n();
 
   return (
@@ -54,6 +58,36 @@ export default function AgentsView({ projectDir, refreshToken }: Props) {
               {t("agentsDocsJump")}
             </a>
           </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHeader
+          title={t("agentsToolsTitle")}
+          desc={t("agentsToolsDesc")}
+          action={
+            <Button size="sm" variant="secondary" disabled={probingTools} onClick={onProbeTools}>
+              {t("agentsToolsRefresh")}
+            </Button>
+          }
+        />
+        <div className="p-4 text-xs" aria-live="polite" aria-busy={probingTools}>
+          {probingTools ? (
+            <p>{t("agentsToolsProbing")}</p>
+          ) : tools.length === 0 ? (
+            <p>{t("agentsToolsUnavailable")}</p>
+          ) : (
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {tools.map(({ name, installed }) => (
+                <li key={name} className="flex items-center justify-between rounded border border-ink-100 px-2 py-1">
+                  <code>{name}</code>
+                  <Badge tone={installed ? "good" : "neutral"}>
+                    {t(installed ? "agentsToolsPresent" : "agentsToolsMissing")}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </Panel>
 

@@ -18,6 +18,7 @@ const {
 const { default: ProjectMenuRail } = await import("../src/shell/ProjectMenuRail.tsx");
 const { default: AppChrome } = await import("../src/shell/AppChrome.tsx");
 const { default: EnvironmentView } = await import("../src/views/EnvironmentView.tsx");
+const { normalizeGitHubRepository } = await import("../src/utils/githubRepository.ts");
 
 function renderWithLocale(locale, element) {
   return renderToStaticMarkup(
@@ -25,20 +26,18 @@ function renderWithLocale(locale, element) {
   );
 }
 
-test("GLOBAL_VIEWS has 10 items and PROJECT_VIEWS has 9 items in exact canonical order", () => {
+test("GLOBAL_VIEWS has the eight refactored entries in order and retains project views", () => {
   assert.deepEqual(
     GLOBAL_VIEWS.map((v) => v.id),
     [
       "home",
       "templates",
-      "skills",
-      "machine",
       "containers",
       "servers",
       "agents",
-      "cli",
       "account",
       "settings",
+      "cli",
     ]
   );
   assert.deepEqual(
@@ -55,6 +54,21 @@ test("GLOBAL_VIEWS has 10 items and PROJECT_VIEWS has 9 items in exact canonical
       "delivery",
     ]
   );
+});
+
+test("open-source import accepts repository HTTPS URLs without accepting deep links or credentials", () => {
+  assert.equal(normalizeGitHubRepository(" https://github.com/owner/repo/ "), "https://github.com/owner/repo.git");
+  assert.equal(normalizeGitHubRepository("https://github.com/owner/repo.git"), "https://github.com/owner/repo.git");
+  for (const value of [
+    "http://github.com/owner/repo",
+    "https://github.com/owner/../",
+    "https://github.com/owner/repo/tree/main",
+    "https://github.com/owner/repo?ref=main",
+    "https://github.com@other.test/owner/repo",
+    "https://name@github.com/owner/repo",
+  ]) {
+    assert.equal(normalizeGitHubRepository(value), null, value);
+  }
 });
 
 test("projectProfileLabelKey, projectModeLabelKey, and primaryCtaFor map profiles/modes/views cleanly", () => {
@@ -143,7 +157,7 @@ test("SSR ProjectMenuRail renders all 9 project-nav-* items and active reindex b
   assert.ok(zhHtml.includes(">1<") || zhHtml.includes(">1</span>"));
 });
 
-test("SSR AppChrome puts L3 badge on home (not machine), shows short labels, highlights home in project mode", () => {
+test("SSR AppChrome retains the project L3 badge and hides standalone Skills and Machine entries", () => {
   const baseProps = {
     activeGlobal: "home",
     l3PendingCount: 2,
@@ -174,12 +188,13 @@ test("SSR AppChrome puts L3 badge on home (not machine), shows short labels, hig
     );
   }
   assert.ok(zhHtml.includes('data-testid="activity-l3-badge"'));
-  // L3 badge must not be attached only via machine — home button contains it.
   const homeIdx = zhHtml.indexOf('data-testid="activity-btn-home"');
-  const machineIdx = zhHtml.indexOf('data-testid="activity-btn-machine"');
+  const templatesIdx = zhHtml.indexOf('data-testid="activity-btn-templates"');
   const l3Idx = zhHtml.indexOf('data-testid="activity-l3-badge"');
-  assert.ok(homeIdx >= 0 && machineIdx >= 0 && l3Idx >= 0);
-  assert.ok(l3Idx > homeIdx && l3Idx < machineIdx, "L3 badge should sit inside home activity button");
+  assert.ok(homeIdx >= 0 && templatesIdx >= 0 && l3Idx >= 0);
+  assert.ok(l3Idx > homeIdx && l3Idx < templatesIdx, "L3 badge should sit inside home activity button");
+  assert.ok(!zhHtml.includes('data-testid="activity-btn-machine"'));
+  assert.ok(!zhHtml.includes('data-testid="activity-btn-skills"'));
 
   assert.ok(zhHtml.includes('title="Switch ZH / EN"'));
   assert.ok(zhHtml.includes(">EN<"));

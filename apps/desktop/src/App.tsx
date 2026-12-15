@@ -47,7 +47,10 @@ import GlobalSidePanel from "./shell/GlobalSidePanel";
 import ProjectMenuRail from "./shell/ProjectMenuRail";
 import TopBar from "./shell/TopBar";
 import CommandPalette from "./shell/CommandPalette";
+import { Button } from "./shell/primitives";
 import HomeView from "./views/HomeView";
+import OpenSourceProjectsView from "./views/OpenSourceProjectsView";
+import TemplateInstallTasksView from "./views/TemplateInstallTasksView";
 import TemplatesView from "./views/TemplatesView";
 import SkillsView from "./views/SkillsView";
 import MachineView, { type MachineSubTab } from "./views/MachineView";
@@ -244,6 +247,13 @@ export default function App() {
   const [setupCheckLoading, setSetupCheckLoading] = useState(false);
   const [mirrorProbing, setMirrorProbing] = useState(false);
   const [machineTab, setMachineTab] = useState<MachineSubTab>("hardware");
+  const [settingsSection, setSettingsSection] = useState<"general" | "machine">("general");
+  const [templatesSection, setTemplatesSection] = useState<"opensource" | "skills" | "packages" | "tasks">("opensource");
+  const [installTask, setInstallTask] = useState<{
+    repository?: string;
+    projectDir?: string;
+    serviceId?: string;
+  }>({});
   const [projects, setProjects] = useState<IndexedProjectDto[]>([]);
   const [refreshToken, setRefreshToken] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -384,27 +394,14 @@ export default function App() {
   };
 
   const navigateSetupAction = (action: string) => {
-    if (action === "machine:docker") {
-      setMachineTab("docker");
-      setLocation({ kind: "global", view: "machine" });
-      return;
-    }
-    if (action === "machine:catalog") {
-      setMachineTab("catalog");
-      setLocation({ kind: "global", view: "machine" });
-      return;
-    }
-    if (action === "machine:runtimes") {
-      setMachineTab("runtimes");
-      setLocation({ kind: "global", view: "machine" });
-      return;
-    }
     if (action === "agents") {
       setLocation({ kind: "global", view: "agents" });
       return;
     }
-    setMachineTab("hardware");
-    setLocation({ kind: "global", view: "machine" });
+    const tab = action.split(":")[1];
+    setMachineTab(tab === "docker" || tab === "catalog" || tab === "runtimes" ? tab : "hardware");
+    setSettingsSection("machine");
+    setLocation({ kind: "global", view: "settings" });
   };
 
   const refreshProfileInfo = async () => {
@@ -486,9 +483,7 @@ export default function App() {
       if (ownerStatusRes.status === "fulfilled") {
         setOwnerStatus(ownerStatusRes.value);
       }
-      if (hwRes.status === "fulfilled" && hwRes.value) {
-        setHwReport(hwRes.value);
-      }
+      setHwReport(hwRes.status === "fulfilled" ? hwRes.value : null);
       if (handshakeRes.status === "fulfilled") {
         setOwnerError(null);
       } else {
@@ -1137,6 +1132,32 @@ export default function App() {
             )}
 
             {location.view === "templates" && (
+              <div className="mx-auto mb-4 flex max-w-6xl flex-wrap gap-2" role="group" aria-label={t("shellGlobalTemplates")}>
+                {([
+                  ["opensource", "templatesSectionOpenSource"],
+                  ["skills", "shellGlobalSkills"],
+                  ["packages", "templatesSectionPackages"],
+                  ["tasks", "templatesSectionTasks"],
+                ] as const).map(([section, label]) => (
+                  <Button
+                    key={section}
+                    size="sm"
+                    variant={templatesSection === section ? "primary" : "secondary"}
+                    aria-pressed={templatesSection === section}
+                    onClick={() => setTemplatesSection(section)}
+                  >
+                    {t(label)}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {location.view === "templates" && templatesSection === "opensource" && (
+              <OpenSourceProjectsView onUseRepository={(gitUrl) => {
+                setWizardPrefill({ mode: "git", gitUrl, openEnvironment: true });
+                setWizardOpen(true);
+              }} />
+            )}
+            {location.view === "templates" && templatesSection === "packages" && (
               <TemplatesView
                 projectDir={projectDir}
                 refreshToken={refreshToken}
@@ -1159,11 +1180,39 @@ export default function App() {
               />
             )}
 
-            {location.view === "skills" && (
+            {location.view === "templates" && templatesSection === "skills" && (
               <SkillsView projectDir={projectDir} refreshToken={refreshToken} />
             )}
+            {location.view === "templates" && templatesSection === "tasks" && (
+              <TemplateInstallTasksView
+                projects={projects}
+                initialRepository={installTask.repository}
+                initialProjectDir={installTask.projectDir}
+                failedServiceId={installTask.serviceId}
+                missingCompose={Boolean(installTask.projectDir && !installTask.serviceId)}
+                onOpenBoard={(dir) => openProjectDir(dir, "board")}
+              />
+            )}
 
-            {location.view === "machine" && (
+            {location.view === "settings" && (
+              <div className="mx-auto mb-4 flex max-w-6xl flex-wrap gap-2" role="group" aria-label={t("shellGlobalSettings")}>
+                {([
+                  ["general", "settingsSectionGeneral"],
+                  ["machine", "shellGlobalMachine"],
+                ] as const).map(([section, label]) => (
+                  <Button
+                    key={section}
+                    size="sm"
+                    variant={settingsSection === section ? "primary" : "secondary"}
+                    aria-pressed={settingsSection === section}
+                    onClick={() => setSettingsSection(section)}
+                  >
+                    {t(label)}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {location.view === "settings" && settingsSection === "machine" && (
               <MachineView
                 refreshToken={refreshToken}
                 profileInfo={profileInfo}
@@ -1189,6 +1238,14 @@ export default function App() {
 
             {location.view === "containers" && (
               <ContainersView
+                projects={projects}
+                dockerStatus={hwReport?.docker_status ?? null}
+                onCreateProject={() => {
+                  setWizardPrefill({ mode: "none", openEnvironment: true });
+                  setWizardOpen(true);
+                }}
+                onOpenEngineSettings={() => navigateSetupAction("machine:docker")}
+                onOpenServers={() => setLocation({ kind: "global", view: "servers" })}
                 runningServices={runningServices}
                 stoppingServices={stoppingAllServices}
                 servicesNotice={servicesNotice}
@@ -1203,7 +1260,13 @@ export default function App() {
             )}
 
             {location.view === "agents" && (
-              <AgentsView projectDir={projectDir} refreshToken={refreshToken} />
+              <AgentsView
+                projectDir={projectDir}
+                refreshToken={refreshToken}
+                tools={hwReport?.tools ?? []}
+                probingTools={loading}
+                onProbeTools={() => void loadDiagnostics()}
+              />
             )}
 
             {location.view === "cli" && <CliView />}
@@ -1216,7 +1279,7 @@ export default function App() {
               />
             )}
 
-            {location.view === "settings" && (
+            {location.view === "settings" && settingsSection === "general" && (
               <SettingsView
                 refreshToken={refreshToken}
                 profileInfo={profileInfo}
@@ -1246,11 +1309,16 @@ export default function App() {
             onProjectsChanged={() => void loadProjects()}
             onProfileChanged={() => void refreshProfileInfo()}
             onNavigateView={(view) => setLocation({ kind: "project", view })}
-            onGoMachine={() => setLocation({ kind: "global", view: "machine" })}
+            onGoMachine={() => navigateSetupAction("machine:hardware")}
             onGoGlobal={(view) => setLocation({ kind: "global", view })}
             onOpenWizard={() => setWizardOpen(true)}
             onOpenTrustModal={() => setTrustModalOpen(true)}
             onBackToHome={() => setLocation({ kind: "global", view: "home" })}
+            onRequestInstallTask={(dir, serviceId) => {
+              setInstallTask({ projectDir: dir, serviceId });
+              setTemplatesSection("tasks");
+              setLocation({ kind: "global", view: "templates" });
+            }}
           />
         )}
       </AppChrome>
@@ -1302,10 +1370,17 @@ export default function App() {
                 profileInfo={profileInfo}
                 hwReport={hwReport}
                 wizardPrefill={wizardPrefill}
+                onRequestInstallTask={(repository) => {
+                  setInstallTask({ repository });
+                  setTemplatesSection("tasks");
+                  setLocation({ kind: "global", view: "templates" });
+                  setWizardOpen(false);
+                  setWizardPrefill(null);
+                }}
                 onSelectProjectDir={(dir) => {
                   setWizardOpen(false);
                   setWizardPrefill(null);
-                  openProjectDir(dir, "overview");
+                  openProjectDir(dir, wizardPrefill?.openEnvironment ? "environment" : "overview");
                 }}
                 onProjectsChanged={() => void loadProjects()}
                 onProfileChanged={() => void refreshProfileInfo()}

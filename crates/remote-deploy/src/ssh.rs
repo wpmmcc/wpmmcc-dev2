@@ -639,6 +639,71 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "run with scripts/verify-q03-local-sshd.py --mode system-sshd"]
+    async fn q03_system_sshd_handshake_and_brokered_auth() {
+        use crate::broker::{load_target_auth, store_target_secrets};
+        use wpmmcc_pm_engine::secrets::SecretBackend;
+
+        let fixture = std::path::PathBuf::from(
+            std::env::var_os("WPMMCC_Q03_FIXTURE").expect("missing isolated sshd fixture"),
+        );
+        let read = |name: &str| std::fs::read_to_string(fixture.join(name)).unwrap();
+        let port: u16 = read("port").trim().parse().unwrap();
+        let fingerprint = read("fingerprint").trim().to_owned();
+        let mut target = sample_target(port, None);
+        target.ssh_config.as_mut().unwrap().username = read("username").trim().to_owned();
+        let secrets = SecretBackend::for_profile("q03-fixture", &fixture);
+        store_target_secrets(
+            &secrets,
+            &target.target_id,
+            Some(&read("client")),
+            None,
+            None,
+            None,
+        )
+        .expect("store generated SSH key in the isolated profile");
+        let auth = load_target_auth(&secrets, &target.target_id).unwrap();
+
+        let unpinned = SshClientSession::connect(&target, &auth).await;
+        assert!(
+            matches!(unpinned, Err(RemoteDeployError::HostKeyNotPinned { observed_sha256 })
+            if observed_sha256 == fingerprint)
+        );
+        target.ssh_config.as_mut().unwrap().host_key_sha256 =
+            Some(read("wrong-fingerprint").trim().into());
+        let mismatch = SshClientSession::connect(&target, &auth).await;
+        assert!(matches!(
+            mismatch,
+            Err(RemoteDeployError::HostKeyMismatch(_))
+        ));
+
+        target.ssh_config.as_mut().unwrap().host_key_sha256 = Some(fingerprint.clone());
+        let wrong_auth = ResolvedTargetAuth {
+            ssh_privkey: Some(read("wrong-client")),
+            ssh_passphrase: None,
+            ssh_password: None,
+            panel_api_token: None,
+        };
+        let unauthorized = SshClientSession::connect(&target, &wrong_auth).await;
+        assert!(matches!(
+            unauthorized,
+            Err(RemoteDeployError::AuthFailed(_))
+        ));
+        let mut session = SshClientSession::connect(&target, &auth).await.unwrap();
+        assert_eq!(session.host_key_sha256(), Some(fingerprint.as_str()));
+        let sftp = session.open_sftp().await.unwrap();
+        assert_eq!(sftp.read("marker").await.unwrap(), b"wpmmcc-q03-fixture\n");
+        assert!(
+            sftp.write("unexpected-write", b"fixture-only")
+                .await
+                .is_err()
+        );
+        assert!(!fixture.join("unexpected-write").exists());
+        sftp.close().await.unwrap();
+        session.close().await;
+    }
+
+    #[tokio::test]
     async fn russh_probe_and_hostkey_pinning_scrub_secrets_end_to_end() {
         let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         let auth_attempts = Arc::new(AtomicUsize::new(0));
