@@ -2182,6 +2182,19 @@ class PortalBrowserE2E:
         )
         self.assert_true(bool(clicked_remove), f"Failed to click 移除成员 for {COLLAB_EMAIL}")
 
+        clicked_confirm = cdp.eval_js(
+            """(() => {
+                const panel = document.querySelector('[aria-label="确认成员操作"]');
+                if (!panel) return false;
+                const btn = Array.from(panel.querySelectorAll("button"))
+                    .find((b) => !b.disabled && (b.innerText || "").trim() === "确认移除");
+                if (!btn) return false;
+                btn.click();
+                return true;
+            })()"""
+        )
+        self.assert_true(bool(clicked_confirm), f"Failed to confirm 移除成员 for {COLLAB_EMAIL}")
+
         cdp.wait_for(
             f"""(() => {{
                 const rows = Array.from(document.querySelectorAll("table tbody tr"));

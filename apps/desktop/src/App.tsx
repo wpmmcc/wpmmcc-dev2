@@ -1141,6 +1141,7 @@ export default function App() {
                 ] as const).map(([section, label]) => (
                   <Button
                     key={section}
+                    data-testid={`templates-section-${section}`}
                     size="sm"
                     variant={templatesSection === section ? "primary" : "secondary"}
                     aria-pressed={templatesSection === section}
@@ -1202,6 +1203,7 @@ export default function App() {
                 ] as const).map(([section, label]) => (
                   <Button
                     key={section}
+                    data-testid={`settings-section-${section}`}
                     size="sm"
                     variant={settingsSection === section ? "primary" : "secondary"}
                     aria-pressed={settingsSection === section}

@@ -4238,16 +4238,18 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       langBtn.click();
       await sleep(150);
     }
-    const zhBefore = (document.body.innerText || "").includes("项目大厅");
+    const homeNavLabel = () =>
+      document.querySelector('[data-testid="activity-btn-home"]')?.getAttribute("aria-label") || "";
+    const zhBefore = homeNavLabel() === "项目";
     langBtn.click();
     const switchedToEn = await waitUntil(
-      () => (document.body.innerText || "").includes("Project Lobby"),
+      () => homeNavLabel() === "Projects",
       2000,
       80
     );
     langBtn.click();
     const switchedBackToZh = await waitUntil(
-      () => (document.body.innerText || "").includes("项目大厅"),
+      () => homeNavLabel() === "项目",
       2000,
       80
     );
@@ -4487,16 +4489,17 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     report.tabs_verified = report.tabs.filter((t) => t.ok).length;
 
-    for (const gid of ["templates", "machine", "account", "settings"]) {
+    for (const gid of ["templates", "containers", "servers", "agents", "account", "settings", "cli"]) {
       const gBtn = document.querySelector(`[data-testid="activity-btn-${gid}"]`);
       if (!gBtn) {
         throw new Error(`Global activity button not found: ${gid}`);
       }
       gBtn.click();
-      await sleep(160);
-      const mainEl = document.querySelector("main > div");
-      const gLen = mainEl ? mainEl.innerText.trim().length : 0;
-      if (gLen <= 20) {
+      const globalContent = await waitUntil(() => {
+        const mainEl = document.querySelector("main");
+        return mainEl && mainEl.innerText.trim().length > 20 ? mainEl : null;
+      }, 4000, 100);
+      if (!globalContent) {
         throw new Error(`Global view rendered empty content: ${gid}`);
       }
     }
@@ -4833,15 +4836,24 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       report.exported_tarball_path = (m1 && m1[1]) || (m2 && m2[1]) || null;
     }
 
-    // Track-B Signed Registry Hot-Update via MachineView UI
+    // Track-B Signed Registry Hot-Update via Settings > MachineView UI
     if (!registryPubkey) {
       throw new Error("WPMMCC_E2E_REGISTRY_PUBKEY missing from window.__WPMMCC_E2E_CONFIG__");
     }
-    const machineBtn = document.querySelector('[data-testid="activity-btn-machine"]');
-    if (!machineBtn) {
-      throw new Error("Machine activity button not found");
+    const settingsBtn = document.querySelector('[data-testid="activity-btn-settings"]');
+    if (!settingsBtn) {
+      throw new Error("Settings activity button not found");
     }
-    machineBtn.click();
+    settingsBtn.click();
+    const machineSectionBtn = await waitUntil(
+      () => document.querySelector('[data-testid="settings-section-machine"]'),
+      3000,
+      80
+    );
+    if (!machineSectionBtn) {
+      throw new Error("Settings machine section button not found");
+    }
+    machineSectionBtn.click();
     const dockerTabBtn = await waitUntil(
       () => document.querySelector('[data-testid="machine-tab-docker"]'),
       3000,
@@ -4975,6 +4987,15 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     if (templatesGlobalBtn) {
       templatesGlobalBtn.click();
     }
+    const packagesSectionBtn = await waitUntil(
+      () => document.querySelector('[data-testid="templates-section-packages"]'),
+      3000,
+      80
+    );
+    if (!packagesSectionBtn) {
+      throw new Error("Templates packages section button not found");
+    }
+    packagesSectionBtn.click();
     // Prefer testids over TipBanner copy — dismissed tips hide Chinese hint text.
     const templatesGlobalOk = await waitUntil(() => {
       const l1Ai = document.querySelector('[data-testid="tpl-l1-filter-ai-agents"]');
