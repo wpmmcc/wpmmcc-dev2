@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Run the full matrix or recheck one Windows gate (x64 and ARM64)"
+        description: "Run the full matrix or recheck one platform gate"
         type: choice
         default: all
         options:
@@ -19,6 +19,7 @@ on:
           - windows-fit-skills
           - windows-portal
           - windows-native-ui
+          - linux-arm64-portal
   schedule:
     - cron: "30 4 * * *"
 
@@ -137,7 +138,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux Tauri / Xvfb deps
+      - &linux-tauri-deps
+        name: Install Linux Tauri / Xvfb deps
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -165,8 +167,9 @@ jobs:
           echo "WPMMCC_CHROME_BIN=${BIN}" >> "$GITHUB_ENV"
           echo "Chrome: ${BIN}"
 
-      - name: Install Chromium (Linux ARM64)
-        if: matrix.platform == 'linux-arm64'
+      - &linux-arm64-chromium
+        name: Install Chromium (Linux ARM64)
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
         run: |
           set -euo pipefail
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/playwright-browsers"
@@ -331,7 +334,7 @@ jobs:
     name: ${{ matrix.name }} ${{ inputs.scope }} recheck
     needs: portal-validation-fixtures
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.scope != 'all' &&
+      !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.scope, 'windows-') &&
       (inputs.scope != 'windows-portal' || needs.portal-validation-fixtures.result == 'success')
     permissions:
       contents: read
@@ -446,6 +449,55 @@ jobs:
           name: recheck-native-${{ matrix.name }}
           path: docs/recheck-native-${{ matrix.name }}.json
           retention-days: 7
+
+  linux-arm64-portal-recheck:
+    name: linux-arm64 Portal (local Docker) recheck
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'linux-arm64-portal'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      WPMMCC_SECRET_BACKEND: file
+      CARGO_BUILD_TARGET: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Reproduce concurrent installer cleanup
+        run: python scripts/test-portal-installer-cleanup.py
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - *linux-tauri-deps
+      - *linux-arm64-chromium
+      - name: Build the Portal and its local client and server
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter wpmmcc-desktop build
+          pnpm --filter wpmmcc-web-portal build
+          cargo build --locked -p wpmmcc-app-cli -p wpmmcc-cloud-api -p wpmmcc-desktop
+      - name: Verify native Chromium Portal with local Docker
+        run: |
+          set -euo pipefail
+          docker info --format '{{.OSType}}'
+          docker compose version
+          xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
+            python scripts/run-web-portal-browser-e2e.py \
+              --target-dir "target/$CARGO_BUILD_TARGET/debug" --chrome-bin "$WPMMCC_CHROME_BIN"
 
   summarize:
     name: Confirm 6/6 client+portal green

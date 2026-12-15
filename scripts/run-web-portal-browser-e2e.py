@@ -1130,9 +1130,19 @@ class PortalBrowserE2E:
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Installer Owner did not exit: {profile_dir.name}")
             time.sleep(0.1)
+
+        def handle_remove_error(_func, path, exc):
+            # The marker disappears before Owner finishes closing SQLite. Match
+            # Python 3.13 rmtree semantics on 3.12 without hiding a missing root.
+            if not isinstance(exc, FileNotFoundError) or Path(path) == profile_dir:
+                raise exc
+
         while True:
             try:
-                shutil.rmtree(profile_dir)
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(profile_dir, onexc=handle_remove_error)
+                else:
+                    shutil.rmtree(profile_dir, onerror=lambda func, path, info: handle_remove_error(func, path, info[1]))
                 return
             except PermissionError as exc:
                 # Windows can still hold the staged executable open just after Owner clears its marker.
