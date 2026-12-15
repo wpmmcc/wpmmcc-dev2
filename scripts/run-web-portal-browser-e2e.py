@@ -1731,13 +1731,9 @@ class PortalBrowserE2E:
         cdp.wait_for(
             f"""(() => {{
                 const rows = Array.from(document.querySelectorAll("table tbody tr"));
-                const hasA = rows.some((r) => (r.innerText || "").includes({json.dumps(CREATOR_DEVICE)}));
-                const hasB = rows.some((r) => (r.innerText || "").includes({json.dumps(CREATOR_DEVICE_B)}));
-                const bCurrent = rows.some((r) => {{
-                    const t = r.innerText || "";
-                    return t.includes({json.dumps(CREATOR_DEVICE_B)}) && t.includes("当前设备");
-                }});
-                return hasA && hasB && bCurrent;
+                const hasA = rows.some((r) => r.cells[0]?.innerText.trim() === {json.dumps(CREATOR_DEVICE)});
+                const b = rows.find((r) => r.cells[0]?.innerText.trim() === {json.dumps(CREATOR_DEVICE_B)});
+                return hasA && b?.innerText.includes("当前设备");
             }})()""",
             desc="both creator sessions listed; device B is current",
             timeout=25,
@@ -1745,17 +1741,7 @@ class PortalBrowserE2E:
         kicked = cdp.eval_js(
             f"""(() => {{
                 const rows = Array.from(document.querySelectorAll("table tbody tr"));
-                let row = rows.find((r) => {{
-                    const t = r.innerText || "";
-                    return t.includes({json.dumps(CREATOR_DEVICE)}) && !t.includes("当前设备");
-                }});
-                if (!row) {{
-                    // Fallback: exact device-a cell match (avoid prefix collisions)
-                    row = rows.find((r) => {{
-                        const cells = Array.from(r.querySelectorAll("td"));
-                        return cells.some((c) => (c.innerText || "").trim() === {json.dumps(CREATOR_DEVICE)});
-                    }});
-                }}
+                const row = rows.find((r) => r.cells[0]?.innerText.trim() === {json.dumps(CREATOR_DEVICE)});
                 if (!row) return "missing-row:" + rows.map((r) => (r.innerText || "").slice(0, 80));
                 // Never kick the row marked 当前设备
                 if ((row.innerText || "").includes("当前设备")) return "refusing-current-row";
@@ -1778,23 +1764,18 @@ class PortalBrowserE2E:
             desc="kick notice for device A while session remains",
             timeout=15,
         )
-        # Refresh is best-effort; empty session tables are acceptable as long as A is gone and we stayed logged in.
-        try:
-            cdp.click_button_text("刷新会话", exact=False)
-        except Exception:
-            pass
-        post = cdp.eval_js(
+        # The success notice precedes the automatic session-list refresh.
+        cdp.wait_for(
             f"""(() => {{
                 const stillLoggedIn = Array.from(document.querySelectorAll("button"))
                     .some((b) => (b.innerText || "").includes("退出登录"));
                 const rows = Array.from(document.querySelectorAll("table tbody tr"));
-                const hasA = rows.some((r) => (r.innerText || "").includes({json.dumps(CREATOR_DEVICE)}));
-                return {{ stillLoggedIn, hasA, rowCount: rows.length }};
-            }})()"""
-        )
-        self.assert_true(
-            isinstance(post, dict) and post.get("stillLoggedIn") and not post.get("hasA"),
-            f"After kick refresh expected logged-in without device A, got {post!r}",
+                const hasA = rows.some((r) => r.cells[0]?.innerText.trim() === {json.dumps(CREATOR_DEVICE)});
+                const b = rows.find((r) => r.cells[0]?.innerText.trim() === {json.dumps(CREATOR_DEVICE_B)});
+                return stillLoggedIn && !hasA && b?.innerText.includes("当前设备");
+            }})()""",
+            desc="session refresh removes device A and keeps device B current",
+            timeout=25,
         )
         self.pass_check(
             f"Frontend session kick: removed `{CREATOR_DEVICE}` via 踢出下线; stayed logged-in on `{CREATOR_DEVICE_B}`"
