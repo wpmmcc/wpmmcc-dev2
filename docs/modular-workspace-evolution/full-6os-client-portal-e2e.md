@@ -54,3 +54,5 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
 `scope=linux-arm64-portal` 只复验 Linux ARM64 的 Portal：在原生 runner 上运行 Chromium、桌面安装桥与本机 Docker，不下载其他 runner 生成的签名证据，也不替代完整矩阵。
 
 `scope=docker-capabilities` 在同一组六个 GitHub 托管 runner 上独立检查本机 Docker。只查询本地 socket 或命名管道，要求同架构 Linux 容器引擎和 Compose。没有引擎、只有 Windows 容器引擎或架构不同均失败；这个预检不启动交付栈，不能计为 `D-CONTAINER` 通过。
+
+`scope=darwin-x64-docker` 只在 `macos-15-intel` 上尝试启动隔离的 x64 Linux Docker VM，运行带 `--with-containers` 的 Beginner 验证，不允许退回无容器模式。它不替代 `scope=all`。

@@ -21,6 +21,7 @@ on:
           - windows-native-ui
           - linux-arm64-portal
           - docker-capabilities
+          - darwin-x64-docker
   schedule:
     - cron: "30 4 * * *"
 
@@ -522,6 +523,67 @@ jobs:
           python-version: "3.12"
       - name: Probe only the local Docker engine
         run: python scripts/probe-ci-local-docker.py
+
+  darwin-x64-docker:
+    name: darwin-x64 local Docker delivery recheck
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'darwin-x64-docker'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      WPMMCC_SECRET_BACKEND: file
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install an isolated local Linux Docker engine
+        env:
+          COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
+          DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(sysctl -n kern.hv_support)" = 1
+          brew install colima docker docker-compose
+          mkdir -p "$DOCKER_CONFIG/cli-plugins" "$RUNNER_TEMP/wpmmcc-docker-work"
+          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
+          colima start --runtime docker --vm-type vz --arch x86_64 --cpus 2 --memory 4 \
+            --disk 20 --binfmt=false --activate=false --ssh-config=false --template=false \
+            --mount "$RUNNER_TEMP/wpmmcc-docker-work:w"
+          unset DOCKER_CONTEXT
+          export DOCKER_HOST="unix://$COLIMA_HOME/default/docker.sock"
+          python scripts/probe-ci-local-docker.py
+          printf 'DOCKER_HOST=%s\nDOCKER_CONFIG=%s\n' "$DOCKER_HOST" "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: Build native Intel macOS CLI
+        run: cargo build --locked --target x86_64-apple-darwin -p wpmmcc-app-cli
+      - name: Verify both real Compose deliveries
+        run: |
+          unset DOCKER_CONTEXT
+          export TMPDIR="$RUNNER_TEMP/wpmmcc-docker-work"
+          python scripts/verify-beginner-workflow-e2e.py --bin-dir target/x86_64-apple-darwin/debug \
+            --profile recheck-docker-darwin-x64 --with-containers
+      - name: Stop the disposable engine
+        if: always()
+        env:
+          COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
+          DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
+        run: |
+          if [[ -S "$COLIMA_HOME/default/docker.sock" ]]; then
+            colima stop
+          fi
 
   summarize:
     name: Confirm 6/6 client+portal green
