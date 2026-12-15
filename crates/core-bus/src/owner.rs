@@ -1516,6 +1516,10 @@ async fn handle_dispatch(
         {
             stop_watcher_for_project_dir(&bg_state.watchers, Path::new(&project.root_path));
         }
+        let env_action = match &bg_request {
+            CommandRequest::EnvControl { action, .. } => Some(*action),
+            _ => None,
+        };
         let mut env = bg_state
             .bus
             .dispatch_with_cancel(
@@ -1616,16 +1620,20 @@ async fn handle_dispatch(
                 OperationState::Unknown => "operation.unknown",
                 _ => "operation.failed",
             };
+            let mut detail = serde_json::json!({
+                "command_id": bg_command_id,
+                "ok": env.ok,
+                "state": final_state,
+            });
+            if let Some(action) = env_action {
+                detail["env_action"] = serde_json::json!(action);
+            }
             let _ = bg_state.bus.emit_scoped(
                 evt_name,
                 env.project_id.as_deref().or(bg_project_id.as_deref()),
                 bg_env_project_id.as_deref(),
                 Some(&bg_operation_id),
-                serde_json::json!({
-                    "command_id": bg_command_id,
-                    "ok": env.ok,
-                    "state": final_state,
-                }),
+                detail,
             );
         }
 
@@ -4325,6 +4333,69 @@ mod tests {
             "mutating command must still emit operation.completed"
         );
 
+        owner.shutdown().await;
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn env_control_terminal_events_include_the_action() {
+        let home = temp_home("env-action-events");
+        let profile = ProfileConfig::resolve_with_home(&home, Some("envaction"));
+        let proj = home.join("proj");
+        let mut owner = OwnerServer::start(profile.clone(), Some("ui-envaction".into())).unwrap();
+        let client = OwnerClient::connect_existing(&profile, Some("ui-envaction"))
+            .await
+            .unwrap();
+        let init = client
+            .dispatch(
+                &CallerContext::HumanUi,
+                None,
+                CommandRequest::ProjectInit {
+                    dir: proj.to_string_lossy().into_owned(),
+                    name: "Env action events".into(),
+                    profile: wpmmcc_protocol::ProjectProfile::Script,
+                    overwrite: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(init.ok, "err={:?}", init.error);
+        let before = client.poll_events(None, None).await.unwrap();
+        for (action, target, event, expected) in [
+            (EnvAction::Status, None, "operation.completed", "status"),
+            (
+                EnvAction::Down,
+                Some("not-a-workspace-service"),
+                "operation.failed",
+                "down",
+            ),
+        ] {
+            let response = client
+                .dispatch(
+                    &CallerContext::HumanUi,
+                    Some(&proj),
+                    CommandRequest::EnvControl {
+                        action,
+                        target_service: target.map(str::to_owned),
+                        command: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.ok, action == EnvAction::Status, "{response:?}");
+            let events = client
+                .poll_events(Some(before.current_seq), Some(&before.epoch))
+                .await
+                .unwrap();
+            let detail = &events
+                .events
+                .iter()
+                .find(|e| e.event == event && e.detail["command_id"] == "env.control")
+                .expect("missing env.control terminal event")
+                .detail;
+            assert_eq!(detail["env_action"], expected);
+            assert!(detail.get("target_service").is_none());
+        }
         owner.shutdown().await;
         let _ = fs::remove_dir_all(home);
     }

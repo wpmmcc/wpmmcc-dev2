@@ -224,6 +224,8 @@ flowchart TB
 }
 ```
 
+Owner 执行 `env.control` 后发出的终态 `operation.*` 事件在 `detail` 中额外携带 `env_action`（例如 `"status"` 或 `"up"`），不包含操作参数。桌面仍展示 `status` 事件，但不因此刷新项目视图，避免刷新反复触发新的状态查询。不带此字段的事件保留既有刷新行为。
+
 当发生以下任一情形时，Owner 在响应中返回 **`resync_required: true`**，且桌面端事件桥接器向前端发出合成事件 **`bus.resync_required`**（`resync_required: true`），强制客户端丢弃增量假设并重新拉取完整状态快照：
 1. **Owner 重启或实例切换**：客户端持有的 `epoch` / `owner_instance_id`（`instance_id`）与当前活跃 Owner 不一致。
 2. **环形缓冲区溢出断层**：客户端请求的 `since_seq < oldest_seq`，或桌面广播通道发生 Lag 溢出。

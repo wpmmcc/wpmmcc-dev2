@@ -132,7 +132,8 @@ export function shouldRefreshOnBusEvent(evt: BusEvent): boolean {
   if (
     evt.event === "operation.completed" ||
     evt.event === "operation.failed" ||
-    evt.event === "operation.cancelled"
+    evt.event === "operation.cancelled" ||
+    evt.event === "operation.unknown"
   ) {
     const detailObj =
       evt.detail && typeof evt.detail === "object" && !Array.isArray(evt.detail)
@@ -142,10 +143,11 @@ export function shouldRefreshOnBusEvent(evt: BusEvent): boolean {
       detailObj && typeof detailObj.command_id === "string"
         ? detailObj.command_id.trim()
         : "";
-    if (commandId && PURE_READ_COMMAND_IDS.has(commandId)) {
+    // Project refresh loads environment status again. Its terminal event must not feed that loop.
+    if (commandId === "env.control" && detailObj?.env_action === "status") {
       return false;
     }
-    return true;
+    return evt.event === "operation.unknown" || !PURE_READ_COMMAND_IDS.has(commandId);
   }
   return true;
 }
