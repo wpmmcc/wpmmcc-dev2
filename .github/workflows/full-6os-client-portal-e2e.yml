@@ -337,7 +337,8 @@ jobs:
     name: ${{ matrix.name }} ${{ inputs.scope }} recheck
     needs: portal-validation-fixtures
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.scope, 'windows-') &&
+      !cancelled() && github.event_name == 'workflow_dispatch' &&
+      contains(fromJSON('["windows-fit-skills","windows-portal","windows-native-ui"]'), inputs.scope) &&
       (inputs.scope != 'windows-portal' || needs.portal-validation-fixtures.result == 'success')
     permissions:
       contents: read
@@ -362,13 +363,6 @@ jobs:
       WPMMCC_SECRET_BACKEND: file
       CARGO_BUILD_TARGET: ${{ matrix.target }}
     steps:
-      - name: Require a supported Windows check
-        env:
-          SCOPE: ${{ inputs.scope }}
-        run: |
-          if ($env:SCOPE -notin @('windows-fit-skills', 'windows-portal', 'windows-native-ui')) {
-            throw "Unsupported Windows recheck scope"
-          }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
