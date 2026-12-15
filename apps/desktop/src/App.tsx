@@ -61,7 +61,7 @@ import CliView from "./views/CliView";
 import AccountView from "./views/AccountView";
 import SettingsView from "./views/SettingsView";
 import ProjectViews from "./views/ProjectViews";
-import { joinOsPath } from "./utils/paths";
+import { joinOsPath, normalizeProjectPath } from "./utils/paths";
 
 const PURE_READ_COMMAND_IDS = new Set([
   "hw.doctor",
@@ -181,11 +181,6 @@ export function handleBusEvent(
 }
 
 export type ViewId = ProjectViewId;
-
-function normalizeProjectPath(raw: string): string {
-  const cleaned = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return /^[A-Za-z]:\//.test(cleaned) ? cleaned.toLowerCase() : cleaned;
-}
 
 export function DiagnosticsExportSummary({
   report,
@@ -1460,7 +1455,7 @@ export default function App() {
             </label>
 
             {deleteError && (
-              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <div data-testid="project-delete-error" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                 {deleteError}
               </div>
             )}

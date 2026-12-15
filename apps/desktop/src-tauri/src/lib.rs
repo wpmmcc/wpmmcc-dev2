@@ -2414,6 +2414,17 @@ fn write_ui_e2e_report(
     native_window_meta: Option<&serde_json::Value>,
 ) -> Result<bool, String> {
     let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    for field in ["checkpoint_restore_diagnostic", "project_delete_error"] {
+        if let Some(value) = payload.get_mut(field)
+            && let Some(message) = value.as_str()
+        {
+            *value = wpmmcc_env_providers::redact_secrets(message)
+                .chars()
+                .take(500)
+                .collect::<String>()
+                .into();
+        }
+    }
     if let Some(meta) = native_window_meta
         && let Some(obj) = payload.as_object_mut()
     {
@@ -4613,6 +4624,12 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     if (!cpSection) {
       throw new Error("WorkspaceSafetyTab checkpoint section did not render");
     }
+    const checkpointNote = `Native E2E ${Date.now()}`;
+    const checkpointInput = cpSection.querySelector('[data-testid="checkpoint-note"]');
+    if (!checkpointInput) {
+      throw new Error("WorkspaceSafetyTab checkpoint note input not found");
+    }
+    setReactInputValue(checkpointInput, checkpointNote);
     const createCpBtn = Array.from(cpSection.querySelectorAll("button")).find((b) =>
       (b.textContent || "").includes("立即打快照")
     );
@@ -4621,16 +4638,22 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     createCpBtn.click();
 
-    const restoreBtn1 = await waitUntil(
-      () =>
-        Array.from(cpSection.querySelectorAll("button")).find((b) =>
-          (b.textContent || "").includes("恢复（需人工确认）")
-        ),
-      6000,
-      120
-    );
+    const checkpointFeedback = () =>
+      document.querySelector('[data-testid="checkpoint-feedback"]')?.textContent.trim() || "";
+    const createdCheckpoint = await waitUntil(() =>
+      Array.from(document.querySelectorAll("[data-checkpoint-id]")).find(
+        (row) => (row.textContent || "").includes(checkpointNote)
+      ), 10000, 120);
+    if (!createdCheckpoint) {
+      report.checkpoint_restore_diagnostic = checkpointFeedback();
+      throw new Error("Newly created checkpoint row did not appear");
+    }
+    const checkpointId = createdCheckpoint.dataset.checkpointId;
+    const restoreButton = () =>
+      document.querySelector(`[data-checkpoint-id="${CSS.escape(checkpointId)}"] [data-testid="checkpoint-restore"]`);
+    const restoreBtn1 = restoreButton();
     if (!restoreBtn1) {
-      throw new Error("Checkpoint row with restore button did not appear");
+      throw new Error("Restore button for the newly created checkpoint not found");
     }
     restoreBtn1.click();
 
@@ -4653,12 +4676,10 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       2500,
       80
     );
-    const notRestoredYet = !(cpSection.innerText || "").includes("已恢复");
+    const notRestoredYet = !checkpointFeedback().includes("已恢复");
     report.l3_cancel_worked = Boolean(l3ClosedAfterCancel && notRestoredYet);
 
-    const restoreBtn2 = Array.from(cpSection.querySelectorAll("button")).find((b) =>
-      (b.textContent || "").includes("恢复（需人工确认）")
-    );
+    const restoreBtn2 = restoreButton();
     if (!restoreBtn2) {
       throw new Error("Checkpoint restore button disappeared after L3 cancel");
     }
@@ -4677,14 +4698,16 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       throw new Error("ConfirmL3Modal confirm button not found");
     }
     confirmL3Btn.click();
-    const restoredOk = await waitUntil(
-      () =>
-        !document.querySelector('[role="dialog"]') &&
-        (cpSection.innerText || "").includes("已恢复"),
-      8000,
-      120
-    );
-    report.checkpoint_restored = Boolean(restoredOk);
+    const restoredFeedback = await waitUntil(() => {
+      if (document.querySelector('[role="dialog"]')) return null;
+      const feedback = checkpointFeedback();
+      return feedback.includes(`已恢复 ${checkpointId}`) || feedback.includes("回滚失败") ? feedback : null;
+    }, 12000, 120);
+    report.checkpoint_restored = Boolean(restoredFeedback?.includes(`已恢复 ${checkpointId}`));
+    if (!report.checkpoint_restored) {
+      report.checkpoint_restore_diagnostic =
+        `${l3Dialog2.isConnected ? "confirmation still open" : "confirmation closed"}: ${checkpointFeedback() || "no checkpoint feedback"}`;
+    }
 
     const safetyScopeOk = await waitUntil(() => {
       const gitBox = document.querySelector('[data-testid="safety-git-remote-box"]');
@@ -4918,7 +4941,7 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     deleteConfirmBtn.click();
 
-    const deletedSafeOk = await waitUntil(() => {
+    const deleteState = () => {
       const modalGone = !document.querySelector('[data-testid="project-delete-modal"]');
       const topbarInp = document.querySelector('[data-testid="topbar-project-dir"]');
       const dirCleared = !topbarInp || (topbarInp.value || "").trim() === "";
@@ -4926,9 +4949,15 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       const removedFromList = asideTxt.includes("暂无索引项目");
       const diagTxt = document.querySelector('[data-testid="diag-message"]')?.innerText || "";
       const hasDoneMsg = diagTxt.includes("已移除项目");
-      return modalGone && dirCleared && removedFromList && hasDoneMsg;
-    }, 6000, 120);
+      return { modalGone, dirCleared, removedFromList, hasDoneMsg };
+    };
+    const deletedSafeOk = await waitUntil(() =>
+      Object.values(deleteState()).every(Boolean), 6000, 120);
     report.project_deleted_safe = Boolean(purgeDefaultUnchecked && deletedSafeOk);
+    if (!report.project_deleted_safe) {
+      report.project_delete_state = { purgeDefaultUnchecked, ...deleteState() };
+      report.project_delete_error = document.querySelector('[data-testid="project-delete-error"]')?.textContent.trim() || null;
+    }
 
     const templatesGlobalBtn = document.querySelector('[data-testid="activity-btn-templates"]');
     if (templatesGlobalBtn) {
@@ -4944,7 +4973,7 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
     }
     packagesSectionBtn.click();
     // Prefer testids over TipBanner copy — dismissed tips hide Chinese hint text.
-    const templatesGlobalOk = await waitUntil(() => {
+    const templatesState = () => {
       const l1Ai = document.querySelector('[data-testid="tpl-l1-filter-ai-agents"]');
       const tip = document.querySelector('[data-testid="tip-banner-templates-project-hint"]');
       const txt = document.body.innerText || "";
@@ -4955,8 +4984,10 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       const noProjectPackUi = !document.querySelector(
         '[data-testid="template-pack-primary-category"]'
       );
-      return Boolean(l1Ai) && hintVisible && noProjectPackUi;
-    }, 8000, 100);
+      return { aiFilterVisible: Boolean(l1Ai), hintVisible, noProjectPackUi };
+    };
+    const templatesGlobalOk = await waitUntil(() =>
+      Object.values(templatesState()).every(Boolean), 8000, 100);
     let twoTierAndHandoffOk = false;
     if (templatesGlobalOk) {
       const l1Ai = document.querySelector('[data-testid="tpl-l1-filter-ai-agents"]');
@@ -4985,6 +5016,9 @@ const NATIVE_UI_E2E_JS: &str = r#"(async () => {
       }
     }
     report.templates_global_scoped = Boolean(templatesGlobalOk && twoTierAndHandoffOk);
+    if (!report.templates_global_scoped) {
+      report.templates_global_state = { ...templatesState(), twoTierAndHandoffOk };
+    }
 
     report.ok = Boolean(
       report.is_tauri_runtime &&

@@ -19,6 +19,14 @@ const { default: ProjectMenuRail } = await import("../src/shell/ProjectMenuRail.
 const { default: AppChrome } = await import("../src/shell/AppChrome.tsx");
 const { default: EnvironmentView } = await import("../src/views/EnvironmentView.tsx");
 const { normalizeGitHubRepository } = await import("../src/utils/githubRepository.ts");
+const { normalizeProjectPath } = await import("../src/utils/paths.ts");
+
+test("project selection matches Windows indexed verbatim paths without collapsing distinct roots", () => {
+  assert.equal(normalizeProjectPath("\\\\?\\C:\\Users\\Runner\\Project"), normalizeProjectPath("c:/users/runner/project/"));
+  assert.equal(normalizeProjectPath("\\\\?\\UNC\\Server\\Share\\Project"), normalizeProjectPath("\\\\server\\share\\project"));
+  assert.notEqual(normalizeProjectPath("\\\\?\\D:\\Users\\Runner\\Project"), normalizeProjectPath("c:/users/runner/project"));
+  assert.notEqual(normalizeProjectPath("/home/runner/Project"), normalizeProjectPath("/home/runner/project"));
+});
 
 function renderWithLocale(locale, element) {
   return renderToStaticMarkup(

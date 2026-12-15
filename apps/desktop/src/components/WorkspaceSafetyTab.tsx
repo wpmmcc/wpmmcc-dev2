@@ -516,6 +516,7 @@ export default function WorkspaceSafetyTab({
 
           <div className="flex gap-2 text-xs">
             <input
+              data-testid="checkpoint-note"
               value={state.cpNote}
               onChange={(e) => controller.setCpNote(e.target.value)}
               placeholder={t("safetyCpNotePlaceholder")}
@@ -530,7 +531,7 @@ export default function WorkspaceSafetyTab({
           </div>
 
           {state.cpFeedback && (
-            <div className="rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-900">
+            <div data-testid="checkpoint-feedback" className="rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-900">
               {state.cpFeedback}
             </div>
           )}
@@ -548,6 +549,7 @@ export default function WorkspaceSafetyTab({
               state.checkpoints.map((cp) => (
                 <div
                   key={cp.checkpoint_id}
+                  data-checkpoint-id={cp.checkpoint_id}
                   className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
                 >
                   <div>
@@ -557,6 +559,7 @@ export default function WorkspaceSafetyTab({
                     </div>
                   </div>
                   <button
+                    data-testid="checkpoint-restore"
                     onClick={() => controller.handleRestoreCheckpoint(cp.checkpoint_id)}
                     className="flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
                   >
