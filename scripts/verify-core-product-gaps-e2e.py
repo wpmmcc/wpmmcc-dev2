@@ -214,47 +214,60 @@ class GapsHarness:
             f"count={len(skills)} err={env.get('error') or err[:80]}",
         )
         skill_id = skills[0].get("id") if skills else None
-        self.mark("skills.catalog.first_id", bool(skill_id), f"id={skill_id}")
+        self.mark(
+            "skills.catalog.first_id", isinstance(skill_id, str) and bool(skill_id), f"id={skill_id}"
+        )
+        assert isinstance(skill_id, str)
 
-        scope = "user"
-        target = []
-        if os.name == "nt":
-            # FOLDERID_Profile cannot be redirected through HOME on Windows.
-            # Exercise the real import without modifying the runner's user skills.
-            scope = "project"
-            project = self.home / "skill-fixture"
-            rc_init, env_init, _ = self.run_cli(
-                ["init", "--dir", str(project), "--name", "Skill fixture", "--project-type", "script"]
-            )
-            self.mark("skills.project_fixture", rc_init == 0 and env_init.get("ok") is True, str(project))
-            target = ["--project-dir", str(project)]
-
-        rc_bad, env_bad, _ = self.run_cli(
-            [*target, "skill", "import", "--skill-id", "not-an-official-skill-xyz", "--scope", scope]
+        # Windows resolves the user profile independently of HOME.
+        project = self.home / "skill-fixture"
+        rc_init, env_init, stderr_init = self.run_cli(
+            ["init", "--dir", str(project), "--name", "Skill fixture", "--project-type", "script"]
+        )
+        self.mark(
+            "skills.project_fixture",
+            rc_init == 0 and env_init.get("ok") is True,
+            f"path={project} rc={rc_init} error={env_init.get('error')} stderr={stderr_init[:500]!r}",
+        )
+        target = ["--project-dir", str(project), "skill", "import"]
+        unofficial_id = "not-an-official-skill-xyz"
+        rc_bad, env_bad, stderr_bad = self.run_cli(
+            [*target, "--skill-id", unofficial_id, "--scope", "project"]
         )
         err_bad = env_bad.get("error") or {}
+        message = err_bad.get("message")
         self.mark(
             "skills.import.unofficial_denied",
             rc_bad != 0
-            and not env_bad.get("ok")
-            and err_bad.get("code") in ("VALIDATION_FAILED", "NOT_FOUND", "FORBIDDEN"),
-            f"code={err_bad.get('code')} msg={err_bad.get('message', '')[:100]}",
+            and env_bad.get("ok") is False
+            and env_bad.get("command_id") == "skill.import"
+            and err_bad.get("code") == "VALIDATION_FAILED"
+            and isinstance(message, str)
+            and unofficial_id in message
+            and not (project / ".agents" / "skills" / unofficial_id).exists(),
+            f"rc={rc_bad} code={err_bad.get('code')} msg={message!r} stderr={stderr_bad[:500]!r}",
         )
 
-        assert skill_id
-        rc_ok, env_ok, _ = self.run_cli(
-            [*target, "skill", "import", "--skill-id", str(skill_id), "--scope", scope]
+        rc_ok, env_ok, stderr_ok = self.run_cli(
+            [*target, "--skill-id", skill_id, "--scope", "project"]
         )
         data_ok = env_ok.get("data") or {}
+        reported = data_ok.get("target_path")
+        expected = project / ".agents" / "skills" / skill_id / "SKILL.md"
         self.mark(
             "skills.import.official_ok",
             rc_ok == 0
-            and bool(env_ok.get("ok"))
+            and env_ok.get("ok") is True
+            and env_ok.get("command_id") == "skill.import"
             and data_ok.get("skill_id") == skill_id
-            and data_ok.get("scope") == scope
-            and bool(data_ok.get("target_path"))
-            and Path(data_ok["target_path"]).is_file(),
-            f"target={data_ok.get('target_path')}",
+            and data_ok.get("scope") == "project"
+            and isinstance(reported, str)
+            and bool(reported)
+            and Path(reported).resolve() == expected.resolve()
+            and expected.is_file()
+            and f"Official skill `{skill_id}`@" in expected.read_text(encoding="utf-8"),
+            f"rc={rc_ok} target={reported} expected={expected} "
+            f"error={env_ok.get('error')} stderr={stderr_ok[:500]!r}",
         )
 
     def check_recovery_classifier(self) -> None:

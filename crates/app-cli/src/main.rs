@@ -1196,8 +1196,8 @@ enum SkillSub {
         skill_id: String,
         #[arg(long, default_value = "user")]
         scope: String,
-        #[arg(long)]
-        project_dir: Option<String>,
+        #[arg(from_global)]
+        project_dir: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         force: bool,
     },
@@ -2876,7 +2876,21 @@ fn build_command_request(command: Commands) -> Result<CommandRequest, (&'static 
             } => CommandRequest::SkillImport {
                 skill_id,
                 scope,
-                project_dir,
+                project_dir: project_dir
+                    .map(|path| {
+                        path.into_os_string().into_string().map_err(|_| {
+                            (
+                                "skill.import",
+                                CommandError {
+                                    code: ErrorCode::ValidationFailed,
+                                    message: "--project-dir must be valid UTF-8".to_string(),
+                                    hint: "Specify a UTF-8 project path.".to_string(),
+                                    retryable: false,
+                                },
+                            )
+                        })
+                    })
+                    .transpose()?,
                 force,
             },
         },
@@ -3454,6 +3468,35 @@ fn print_brief_one_pager(env: &CommandEnvelope<serde_json::Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_import_reuses_global_project_dir() {
+        let path = r"C:\Users\RUNNER~1\AppData\Local\Temp\Skill fixture";
+        let import = [
+            "skill",
+            "import",
+            "--skill-id",
+            "wpmmcc-workflow",
+            "--scope",
+            "project",
+        ];
+        let global = ["--project-dir", path];
+        for options in [
+            [global.as_slice(), import.as_slice()],
+            [import.as_slice(), global.as_slice()],
+        ] {
+            let args = ["wpmmcc-dev"]
+                .into_iter()
+                .chain(options.into_iter().flatten().copied());
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.project_dir.as_deref(), Some(std::path::Path::new(path)));
+            assert!(matches!(
+                build_command_request(cli.command).unwrap(),
+                CommandRequest::SkillImport { scope, project_dir: Some(dir), .. }
+                    if scope == "project" && dir == path
+            ));
+        }
+    }
 
     #[test]
     fn parses_beta1_cloud_and_p2p_network_subcommands() {
