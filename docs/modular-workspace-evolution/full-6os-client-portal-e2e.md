@@ -30,7 +30,7 @@
 
 Portal 与原生窗口都是六平台硬门禁。缺浏览器、缺 `ui-e2e` 二进制、缺证据、进程超时或断言失败都不能算通过。失败时检查对应 job 的日志和 `6os-client-portal-<platform>` 报告。
 
-Linux x64/ARM64 在本机用 Docker 生成 L-C 签名证据，并强制执行 beginner 的 `D-CONTAINER` 真实交付启动。Windows/macOS 托管 runner 没有可依赖的本机 Linux Docker：浏览器和桌面仍在本机实跑完整 Portal 断言，使用同一 workflow 预检 job 输出的真实 Docker 包及签名证据（只传公开验签材料，不传私钥）。报告以 `validation_source` 区分两种来源。Windows/macOS 上的 beginner 仍只验证离线交付，不计入本机容器启动覆盖；要补齐这一项，需要提供各平台带 Docker 的自托管 runner。
+Linux x64/ARM64 在本机用 Docker 生成 L-C 签名证据，并强制执行 beginner 的 `D-CONTAINER` 真实交付启动。完整矩阵尚未在 Windows/macOS 托管 runner 上配置本机 Linux Docker：浏览器和桌面仍在本机实跑完整 Portal 断言，使用同一 workflow 预检 job 输出的真实 Docker 包及签名证据（只传公开验签材料，不传私钥）。报告以 `validation_source` 区分两种来源。Windows/macOS 上的 beginner 仍只验证离线交付，不计入本机容器启动覆盖。
 
 未签名阶段 portal 下载区继续诚实 `available:false`；签名安装包 ↔ manifest 仍由 **Release 6-Platform（tag）** 负责。
 
@@ -54,5 +54,7 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
 `scope=linux-arm64-portal` 只复验 Linux ARM64 的 Portal：在原生 runner 上运行 Chromium、桌面安装桥与本机 Docker，不下载其他 runner 生成的签名证据，也不替代完整矩阵。
 
 `scope=docker-capabilities` 在同一组六个 GitHub 托管 runner 上独立检查本机 Docker。只查询本地 socket 或命名管道，要求同架构 Linux 容器引擎和 Compose。没有引擎、只有 Windows 容器引擎或架构不同均失败；这个预检不启动交付栈，不能计为 `D-CONTAINER` 通过。
+
+`scope=windows-wsl2` 在两个标准托管 Windows runner 上导入校验过 SHA-256 的临时同架构 Linux 实例，验证真实 WSL2 内核后移除。它不启用系统功能、不修改已有发行版，也不安装 Docker；不能计为容器交付覆盖。
 
 `scope=darwin-x64-docker` 只在 `macos-15-intel` 上尝试启动隔离的 x64 Linux Docker VM，运行带 `--with-containers` 的 Beginner 验证，不允许退回无容器模式。它不替代 `scope=all`。

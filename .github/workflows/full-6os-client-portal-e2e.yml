@@ -21,6 +21,7 @@ on:
           - windows-native-ui
           - linux-arm64-portal
           - docker-capabilities
+          - windows-wsl2
           - darwin-x64-docker
   schedule:
     - cron: "30 4 * * *"
@@ -523,6 +524,31 @@ jobs:
           python-version: "3.12"
       - name: Probe only the local Docker engine
         run: python scripts/probe-ci-local-docker.py
+
+  windows-wsl2:
+    name: ${{ matrix.os }} local WSL2 boot preflight
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-wsl2'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x86_64
+          - os: windows-11-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Boot and unregister a disposable same-architecture Linux instance
+        run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
 
   darwin-x64-docker:
     name: darwin-x64 local Docker delivery recheck
