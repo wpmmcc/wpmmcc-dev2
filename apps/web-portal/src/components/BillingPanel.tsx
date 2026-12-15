@@ -26,6 +26,7 @@ import ModularQuotePreview from "./ModularQuotePreview";
 interface Props {
   apiBase: string;
   token: string | null;
+  getSessionSignal: (token: string, apiBase: string) => AbortSignal;
   onRefreshPortal: () => Promise<boolean | void>;
   onNotify: (message: string, tone?: "success" | "error" | "info") => void;
 }
@@ -98,6 +99,7 @@ function isImageUrl(uri: string): boolean {
 export default function BillingPanel({
   apiBase,
   token,
+  getSessionSignal,
   onRefreshPortal,
   onNotify,
 }: Props) {
@@ -127,23 +129,28 @@ export default function BillingPanel({
       setOrders([]);
       return true;
     }
+    const signal = getSessionSignal(activeTok, apiBase);
+    if (signal.aborted) return false;
     setLoadingOrders(true);
     try {
       const resp = await apiRequest<{ ok: boolean; orders: BillingOrderItem[] }>(
         apiBase,
         "/v1/billing/orders",
-        activeTok
+        activeTok,
+        { signal }
       );
+      if (signal.aborted) return false;
       setOrders(Array.isArray(resp.orders) ? resp.orders : []);
       return true;
     } catch (err) {
+      if (signal.aborted) return false;
       onNotify(
         err instanceof Error ? `加载订单列表失败：${err.message}` : "加载订单列表失败",
         "error"
       );
       return false;
     } finally {
-      setLoadingOrders(false);
+      if (!signal.aborted) setLoadingOrders(false);
     }
   };
 
@@ -172,10 +179,11 @@ export default function BillingPanel({
   }, [checkoutModal?.order_id, orders]);
 
   useEffect(() => {
+    setOrders([]);
     if (token) {
       void loadOrders(token);
     } else {
-      setOrders([]);
+      setLoadingOrders(false);
       setActiveReceipt(null);
       setCheckoutModal(null);
     }
@@ -267,6 +275,9 @@ export default function BillingPanel({
   };
 
   const handleRefreshPaymentStatus = async () => {
+    if (!token) return;
+    const signal = getSessionSignal(token, apiBase);
+    if (signal.aborted) return;
     let portalOk = false;
     try {
       const result = await onRefreshPortal();
@@ -275,7 +286,9 @@ export default function BillingPanel({
     } catch {
       portalOk = false;
     }
+    if (signal.aborted) return;
     const ordersOk = await loadOrders(token);
+    if (signal.aborted) return;
     if (ordersOk && portalOk) {
       onNotify("已同步最新订单状态与账户配额。", "success");
     } else if (!ordersOk && !portalOk) {

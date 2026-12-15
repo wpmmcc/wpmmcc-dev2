@@ -511,6 +511,7 @@ export default function App() {
               <AccountPanel
                 apiBase={apiBase}
                 token={token}
+                getSessionSignal={getSessionSignal}
                 me={me}
                 desktopConnect={desktopConnect}
                 onClearDesktopConnect={() => setDesktopConnect(null)}
@@ -527,6 +528,7 @@ export default function App() {
               <BillingPanel
                 apiBase={apiBase}
                 token={token}
+                getSessionSignal={getSessionSignal}
                 onRefreshPortal={async (): Promise<boolean | void> =>
                   refreshPortal(token, apiBase)
                 }

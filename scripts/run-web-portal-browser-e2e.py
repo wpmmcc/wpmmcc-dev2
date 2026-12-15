@@ -240,16 +240,17 @@ def find_chrome_binary(explicit: str | None = None) -> str:
     )
 
 
+def log_tail(path: Path, limit: int = 2000) -> str:
+    with path.open("rb") as log_file:
+        log_file.seek(max(0, path.stat().st_size - limit))
+        return log_file.read(limit).decode(errors="replace")
+
+
 def wait_for_health(url: str, proc: subprocess.Popen[bytes], name: str) -> None:
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            out, err = proc.communicate()
-            raise RuntimeError(
-                f"{name} exited early (code={proc.returncode}):\n"
-                f"STDOUT:\n{out.decode(errors='replace')}\n"
-                f"STDERR:\n{err.decode(errors='replace')}"
-            )
+            raise RuntimeError(f"{name} exited early (code={proc.returncode})")
         try:
             status, body = http_json(f"{url}/health", timeout=3.0)
             if status == 200 and isinstance(body, dict) and body.get("ok"):
@@ -830,6 +831,7 @@ class PortalBrowserE2E:
         self.tmp_root = Path(tempfile.mkdtemp(prefix="wpmmcc-portal-browser-e2e-"))
         self.cloud_data_dir = self.tmp_root / "cloud-data"
         self.chrome_profile_dir = self.tmp_root / "chrome-profile"
+        self.cloud_log_path = self.tmp_root / "cloud-api.log"
         self.cloud_data_dir.mkdir(parents=True, exist_ok=True)
         self.chrome_profile_dir.mkdir(parents=True, exist_ok=True)
 
@@ -883,22 +885,24 @@ class PortalBrowserE2E:
             cloud_env["WPMMCC_DATABASE_URL"] = self.fixture_database_url
             cloud_env["WPMMCC_STRIPE_WEBHOOK_SECRET"] = BILLING_HMAC_SECRET
 
-        self.cloud_proc = subprocess.Popen(
-            [
-                str(self.cloud_bin),
-                "--listen",
-                f"127.0.0.1:{self.cloud_port}",
-                "--data-dir",
-                str(self.cloud_data_dir),
-                "--admin-secret",
-                ADMIN_SECRET,
-                "--billing-hmac-secret",
-                BILLING_HMAC_SECRET,
-            ],
-            env=cloud_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        # Cloud tracing writes synchronously; an unread pipe can stall request handlers.
+        with self.cloud_log_path.open("wb") as cloud_log:
+            self.cloud_proc = subprocess.Popen(
+                [
+                    str(self.cloud_bin),
+                    "--listen",
+                    f"127.0.0.1:{self.cloud_port}",
+                    "--data-dir",
+                    str(self.cloud_data_dir),
+                    "--admin-secret",
+                    ADMIN_SECRET,
+                    "--billing-hmac-secret",
+                    BILLING_HMAC_SECRET,
+                ],
+                env=cloud_env,
+                stdout=cloud_log,
+                stderr=subprocess.STDOUT,
+            )
         wait_for_health(self.cloud_url, self.cloud_proc, "wpmmcc-cloud-api")
         if self.fixture_database_url is not None:
             status, health = http_json(f"{self.cloud_url}/health")
@@ -1340,36 +1344,46 @@ class PortalBrowserE2E:
         )
         self.assert_true(bool(clicked), f"Failed to click portal tab {label!r}")
 
-    def _ui_logout_if_needed(self) -> None:
+    def _ui_logout_if_needed(self) -> str | None:
         assert self.cdp is not None
         cdp = self.cdp
         self._ui_click_portal_tab("账号与设备会话")
-        has_logout = cdp.eval_js(
-            'Array.from(document.querySelectorAll("button")).some((b) => (b.innerText || "").includes("退出登录"))'
+        notice_js = """document.querySelector('header [aria-live="polite"]')?.innerText || ''"""
+        logout_button = 'Array.from(document.querySelectorAll("button")).some((b) => b.innerText.trim() === "退出登录")'
+        if not cdp.eval_js(logout_button):
+            return None
+        previous_notice = cdp.eval_js(f"({notice_js})")
+        cdp.click_button_text("退出登录", exact=True)
+        # The login form can be ready before the previous session's revoke completes.
+        return cdp.wait_for(
+            f"""(() => {{
+                const notice = {notice_js};
+                const authReady = Array.from(document.querySelectorAll("button")).some(
+                    (b) => !b.disabled && ["登录官网", "注册并登录官网"].includes(b.innerText.trim())
+                );
+                const guest = Array.from(document.querySelectorAll("header span")).some(
+                    (badge) => badge.innerText.trim() === "免登录访客"
+                );
+                return authReady && !({logout_button}) && guest &&
+                    notice !== {json.dumps(previous_notice)} &&
+                    (notice.includes("已吊销当前官网会话") || notice.includes("本机已退出登录")) ? notice : "";
+            }})()""",
+            desc="F06 logout notice (revoke vs local-only) and guest auth form ready",
         )
-        if has_logout:
-            cdp.click_button_text("退出登录", exact=False)
-            # F06: wait for logout notice itself — auth buttons can appear before notify()
-            # replaces a stale toast (e.g. shared-project create), which caused false fails.
-            cdp.wait_for(
-                """(() => {
-                  const t = document.querySelector('[aria-live="polite"]')?.innerText || "";
-                  return t.includes("已吊销当前官网会话") || t.includes("本机已退出登录");
-                })()""",
-                desc="F06 logout notice (revoke vs local-only)",
-            )
-            notice = cdp.eval_js(
-                'document.querySelector(\'[aria-live="polite"]\')?.innerText || ""'
-            )
-            notice_s = str(notice or "")
-            self.assert_true(
-                ("已吊销当前官网会话" in notice_s) or ("本机已退出登录" in notice_s),
-                f"F06 logout copy missing revoke/local distinction markers: {notice_s[:200]!r}",
-            )
-            cdp.wait_for(
-                'Array.from(document.querySelectorAll("button")).some((b) => (b.innerText || "").trim() === "登录官网" || (b.innerText || "").trim() === "注册并登录官网")',
-                desc="logged out — auth submit buttons visible",
-            )
+
+    def _ui_wait_signed_in(self, email: str, device_id: str) -> None:
+        assert self.cdp is not None
+        self.cdp.wait_for(
+            f"""(() => {{
+                return Array.from(document.querySelectorAll("header span")).some(
+                    (badge) => badge.innerText.startsWith({json.dumps(email + " · ")})
+                ) && Array.from(document.querySelectorAll("tr")).some(
+                    (row) => row.cells[0]?.innerText.trim() === {json.dumps(device_id)} &&
+                        row.innerText.includes("当前设备")
+                );
+            }})()""",
+            desc=f"account status and current session loaded for {email} on {device_id}",
+        )
 
     def _ui_register(self, email: str, password: str, device_id: str) -> None:
         assert self.cdp is not None
@@ -1384,11 +1398,7 @@ class PortalBrowserE2E:
         cdp.set_input_value('input[placeholder="密码 (>=6位)"]', password)
         cdp.set_input_value('input[placeholder="设备标识 (device_id)"]', device_id)
         cdp.click_button_text("注册并登录官网", exact=True)
-        cdp.wait_for(
-            f'(document.querySelector("header")?.innerText || "").includes({json.dumps(email)}) || '
-            f'document.body.innerText.includes({json.dumps(email)})',
-            desc=f"registered/logged-in as {email}",
-        )
+        self._ui_wait_signed_in(email, device_id)
 
     def _ui_login(self, email: str, password: str, device_id: str) -> None:
         assert self.cdp is not None
@@ -1403,10 +1413,7 @@ class PortalBrowserE2E:
         cdp.set_input_value('input[placeholder="密码 (>=6位)"]', password)
         cdp.set_input_value('input[placeholder="设备标识 (device_id)"]', device_id)
         cdp.click_button_text("登录官网", exact=True)
-        cdp.wait_for(
-            f'(document.querySelector("header")?.innerText || "").includes({json.dumps(email)})',
-            desc=f"account status loaded for {email} on {device_id}",
-        )
+        self._ui_wait_signed_in(email, device_id)
 
     def _ui_sandbox_subscribe(self) -> str:
         """Drive BillingPanel sandbox checkout in the UI; settle webhook; refresh modal. Returns order_id."""
@@ -1431,7 +1438,6 @@ class PortalBrowserE2E:
         # Payment-channel simulation only (not a substitute for form clicks).
         self._settle_order_webhook(order_id)
         cdp.click_button_text("我已完成支付，刷新状态", exact=False, container_selector=checkout_dialog)
-        cdp.click_selector(f'{checkout_dialog} button[aria-label="关闭弹窗"]')
         cdp.wait_for(
             """(() => {
                 const header = document.querySelector("header")?.innerText || "";
@@ -1444,7 +1450,59 @@ class PortalBrowserE2E:
             desc="Pro membership reflected after UI checkout refresh",
             timeout=25,
         )
+        cdp.wait_for(
+            """(document.querySelector('header [aria-live="polite"]')?.innerText || "")
+                .includes("已同步最新订单状态与账户配额")""",
+            desc="checkout refresh completed for both account and order list",
+        )
         return order_id
+
+    def _ui_logout_with_pending_panel_refreshes(self) -> None:
+        assert self.cdp is not None
+        cdp = self.cdp
+        checkout_dialog = '[role="dialog"][aria-label="收银台支付确认"]'
+        # Inject late failures even after abort, to exercise the stale continuations.
+        cdp.eval_js("""(() => {
+            const original = window.fetch;
+            const held = window.panelRefreshGate = {};
+            const paths = ["/v1/billing/orders", "/v1/auth/sessions"];
+            window.fetch = (input, init) => {
+                const path = new URL(input, location.href).pathname;
+                if (!paths.includes(path) || held[path]) return original(input, init);
+                return new Promise((_, reject) => {
+                    held[path] = { signal: init?.signal, reject };
+                });
+            };
+            held.restore = () => { window.fetch = original; delete window.panelRefreshGate; };
+        })()""")
+        try:
+            cdp.click_button_text("我已完成支付，刷新状态", exact=False, container_selector=checkout_dialog)
+            cdp.wait_for('Boolean(window.panelRefreshGate["/v1/billing/orders"])', desc="payment sync order list held")
+            cdp.click_selector(f'{checkout_dialog} button[aria-label="关闭弹窗"]')
+            self._ui_click_portal_tab("账号与设备会话")
+            cdp.wait_for('Boolean(window.panelRefreshGate["/v1/auth/sessions"])', desc="account session list held")
+            logout_notice = self._ui_logout_if_needed()
+            self.assert_true(bool(logout_notice), "Expected an active session to log out during pending refreshes")
+            result = cdp.eval_js("""(async () => {
+                const held = window.panelRefreshGate;
+                const orders = held["/v1/billing/orders"];
+                const sessions = held["/v1/auth/sessions"];
+                orders.reject(new Error("Delayed order list failure"));
+                sessions.reject(new Error("Delayed session list failure"));
+                await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return {
+                    notice: document.querySelector('header [aria-live="polite"]')?.innerText,
+                    ordersAborted: orders.signal?.aborted === true,
+                    sessionsAborted: sessions.signal?.aborted === true
+                };
+            })()""")
+            self.assert_true(
+                result == {"notice": logout_notice, "ordersAborted": True, "sessionsAborted": True},
+                f"Pending account/billing refreshes survived logout or replaced its notice: {result!r}",
+            )
+        finally:
+            cdp.eval_js("window.panelRefreshGate.restore()")
+        self.pass_check("Logout cancels pending account and billing reads without losing its notice")
 
     def run_all_panels(self) -> None:
         assert self.cdp is not None
@@ -2133,7 +2191,7 @@ class PortalBrowserE2E:
             self.pass_check("PostgreSQL persisted a real template redemption and sandbox quota top-up")
 
         # Back to creator → send invite via UI (re-fill shr_ id after re-login)
-        self._ui_logout_if_needed()
+        self._ui_logout_with_pending_panel_refreshes()
         self._ui_login(CREATOR_EMAIL, CREATOR_PASS, CREATOR_DEVICE_B)
         self._ui_click_portal_tab("组织共享项目")
         cdp.set_input_value('input[placeholder="共享项目 ID (shr_...)"]', shared_id)
@@ -3255,15 +3313,8 @@ def main() -> int:
         return 0
     except Exception as exc:
         log(f"\n[FAIL] Web Portal Browser E2E failed: {exc}")
-        if harness.cloud_proc is not None and harness.cloud_proc.poll() is None:
-            harness.cloud_proc.terminate()
-        if harness.cloud_proc is not None:
-            try:
-                _, err = harness.cloud_proc.communicate(timeout=3)
-                if err:
-                    log(f"--- wpmmcc-cloud-api stderr ---\n{err.decode(errors='replace')[-2000:]}")
-            except Exception:
-                pass
+        if harness.cloud_log_path.is_file():
+            log(f"--- wpmmcc-cloud-api log tail ---\n{log_tail(harness.cloud_log_path)}")
         return 1
     finally:
         harness.cleanup()
