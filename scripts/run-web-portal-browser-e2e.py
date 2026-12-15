@@ -1121,10 +1121,28 @@ class PortalBrowserE2E:
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         log(f"Exported {len(VALIDATION_FIXTURES)} real CLI validation fixtures to {output}")
 
+    @staticmethod
+    def _remove_installer_profile(profile_dir: Path) -> None:
+        daemon = profile_dir / "daemon.json"
+        ATTESTATION["stop_fixture_owner"](daemon)
+        deadline = time.monotonic() + 15
+        while daemon.exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Installer Owner did not exit: {profile_dir.name}")
+            time.sleep(0.1)
+        while True:
+            try:
+                shutil.rmtree(profile_dir)
+                return
+            except PermissionError as exc:
+                # Windows can still hold the staged executable open just after Owner clears its marker.
+                if getattr(exc, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
     def _verify_reinstall(self, template_id: str, slug: str, version: str, advertised_key: str) -> None:
         harness = runpy.run_path(str(ROOT / "scripts/verify-beginner-workflow-e2e.py"))
         ext = ".exe" if os.name == "nt" else ""
-        cli = self.target_dir / f"wpmmcc-dev{ext}"
         desktop = self.target_dir / f"wpmmcc-desktop{ext}"
 
         # The harness owns this loopback Cloud and its fresh data dir. Pin its
@@ -1157,7 +1175,6 @@ class PortalBrowserE2E:
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
                     json.dump({self.cloud_url: pin_keys}, out)
             bridge = harness["DesktopUiBridge"](desktop, profile_home, profile)
-            owner = None
 
             def install(dest: Path) -> dict[str, Any]:
                 return bridge.dispatch(None, {"command": "cloud_template_install", "params": {
@@ -1166,14 +1183,6 @@ class PortalBrowserE2E:
                 }})
 
             try:
-                owner = subprocess.Popen([str(cli), "--profile", profile, "__owner"],
-                                         env=harness["clean_env"](profile_home), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL)
-                deadline = time.monotonic() + 30
-                while not (profile_dir / "daemon.json").is_file():
-                    if owner.poll() is not None or time.monotonic() > deadline:
-                        raise RuntimeError("Isolated install Owner did not start")
-                    time.sleep(0.08)
                 bridge.start()
                 assert Path(bridge.profile_info()["data_dir"]).resolve() == profile_dir.resolve()
                 if mode == "unpinned":
@@ -1325,9 +1334,11 @@ class PortalBrowserE2E:
                 self.desktop_published_slug = desktop_pub_slug
                 self.pass_check(f"Desktop instantiated built-in official template, packed L1/L2 + wizard field, validated, exchanged auth code, and published `{desktop_pub_slug}`")
             finally:
+                bridge_proc = bridge.proc
                 bridge.stop()
-                harness["stop_proc"](owner)
-                shutil.rmtree(profile_dir)
+                if bridge_proc is not None and bridge_proc.poll() is None:
+                    raise RuntimeError(f"Installer Desktop bridge did not exit: {profile}")
+                self._remove_installer_profile(profile_dir)
 
     def _ui_click_portal_tab(self, label: str) -> None:
         assert self.cdp is not None
