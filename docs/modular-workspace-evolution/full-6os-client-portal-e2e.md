@@ -14,7 +14,7 @@
 | win-x64 | `windows-latest` | NSIS verify bundle | Chrome CDP | WebView2 |
 | win-arm64 | `windows-11-arm` | NSIS | Edge CDP | WebView2 |
 | darwin-x64 | `macos-15-intel` | `.app` + `.dmg` | Chrome CDP | WKWebView |
-| darwin-arm64 | `macos-latest` | `.app` + `.dmg` | Chrome CDP | WKWebView |
+| darwin-arm64 | `macos-15` | `.app` + `.dmg` | Chrome CDP | WKWebView |
 | linux-x64 | `ubuntu-22.04` | `.deb` | Chrome CDP | WebKitGTK + Xvfb |
 | linux-arm64 | `ubuntu-24.04-arm` | `.deb` | Chromium CDP | WebKitGTK + Xvfb |
 
@@ -25,19 +25,22 @@
 1. `pnpm` 构建 `wpmmcc-desktop` + `wpmmcc-web-portal/dist`
 2. `cargo build --release --target <triple>`：CLI / MCP / cloud-api / desktop
 3. `stage-sidecars` + `tauri build`（`tauri.verify.conf.json`，无签名草稿包）
-4. 本机启动 cloud-api + 静态 portal，运行完整的真实浏览器 CDP 测试
-5. 本机运行桌面 `--smoke-test`、Fit/Skills（含恢复分类及演示测试）、原生窗口 `ui-e2e` 和 beginner
+4. 实际安装 NSIS、从只读挂载的 DMG 复制应用，或用 dpkg 安装 DEB。从安装目录检查 CLI `--version`、MCP `--self-check` 和桌面 `--smoke-test`。
+5. 从编译目录运行 PLAT-01..07、cloud-api + 静态 portal 的真实浏览器 CDP 测试、Fit/Skills（含恢复分类及演示测试）及 Beginner。原生窗口使用单独构建的 `ui-e2e` 调试程序，不将测试钩子打入安装包。
 
 Portal 与原生窗口都是六平台硬门禁。缺浏览器、缺 `ui-e2e` 二进制、缺证据、进程超时或断言失败都不能算通过。失败时检查对应 job 的日志和 `6os-client-portal-<platform>` 报告。
 
-Linux x64/ARM64 在本机用 Docker 生成 L-C 签名证据，并强制执行 beginner 的 `D-CONTAINER` 真实交付启动。完整矩阵尚未在 Windows/macOS 托管 runner 上配置本机 Linux Docker：浏览器和桌面仍在本机实跑完整 Portal 断言，使用同一 workflow 预检 job 输出的真实 Docker 包及签名证据（只传公开验签材料，不传私钥）。报告以 `validation_source` 区分两种来源。Windows/macOS 上的 beginner 仍只验证离线交付，不计入本机容器启动覆盖。
+`scope=all` 要求同一次运行的六个原生 runner 在同一提交上各自生成 Portal L-C 证据，且 Beginner 零跳过、`D-CONTAINER` 通过。Linux 使用本机 Docker，两台 Mac 使用同机 Colima（Intel VZ、ARM64 QEMU），Windows x64 使用临时 WSL2 引擎和当前用户专用管道。Windows ARM64 的 QEMU 仍为专项预检，完整矩阵缺引擎时必须失败，不能借用其他 runner 的证据。
+
+两个交付包 `official-web-vite-api`、`official-monorepo-fullstack` 都要真实构建并启动。仅修改临时解包副本：将端口限制到 IPv4 回环，WSL2 的构建网络设为 `none`。检查解析后的配置、实际绑定、宿主机 `/` 页面标记和 `/health` JSON，停止后检查项目容器、网络和卷无残留。各专项结果不能跨提交拼接验收。
 
 未签名阶段 portal 下载区继续诚实 `available:false`；签名安装包 ↔ manifest 仍由 **Release 6-Platform（tag）** 负责。
 
 ## 派发
 
 ```bash
-gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 --ref main
+gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
+  --ref ci/full-six-platform-no-skip -f scope=all
 ```
 
 单个 Windows 检查修复后，可独立派发两种 Windows 架构，不会取消正在运行的完整矩阵。例如：
@@ -47,7 +50,7 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
   --ref ci/full-six-platform-no-skip -f scope=windows-fit-skills
 ```
 
-另外两个检查是 `windows-portal` 和 `windows-native-ui`。这些运行只用于复验对应检查，不替代 `scope=all` 的六平台结果。
+`windows-portal` 使用其他 runner 的签名证据，仅供诊断。`windows-x64-portal` 和 `windows-x64-delivery` 分别验证同机 Portal 和真实交付。`windows-arm64-docker` 验证同架构 QEMU 内的 Compose 构建、架构、Windows 回环 HTTP 和清理，不等于真实项目交付。
 
 `windows-native-ui` 专项使用仅在此专项构建中开启的 Owner 阶段诊断。报告保留最近 64 条允许的环境动作、阶段和耗时，不收集路径、参数、凭据或操作 ID；不调整排空时限或 L3 确认。
 
