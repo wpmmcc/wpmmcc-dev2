@@ -26,8 +26,6 @@ echo stage:network
 ip link set lo up
 ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
-ip route add default via 10.0.2.2
-echo "nameserver 10.0.2.3" > /guest/etc/resolv.conf
 chroot /guest /bin/sh -eu <<'GUEST'
 echo stage:cgroups
 mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
@@ -36,8 +34,8 @@ mount -t tmpfs tmpfs /dev/shm
 mount -t cgroup2 none /sys/fs/cgroup
 echo stage:signed-packages
 cat > /etc/apk/repositories <<'REPOS'
-https://dl-cdn.alpinelinux.org/alpine/v3.23/main
-https://dl-cdn.alpinelinux.org/alpine/v3.23/community
+@REPO@/main
+@REPO@/community
 REPOS
 apk update
 echo stage:package-install

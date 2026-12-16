@@ -1,13 +1,18 @@
 """Boot a pinned ARM guest on hosted Windows, optionally exercising guest Docker."""
 
+import contextlib
 import hashlib
+import http.server
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import urllib.request
 
 
@@ -15,6 +20,43 @@ URL = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-netbo
 SHA256 = "a1427c715165877c05bff0c827e6dfcc91d33b581a3ecb52e3e0d20db3ff987c"
 ROOT_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.2-aarch64.tar.gz"
 ROOT_SHA = "0a6c278a906bb7dc1c14f3dae426b4494280cdc421697977459bd37f91287d09"
+
+
+class AlpinePackages(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if not re.fullmatch(r"/(main|community)/aarch64/(APKINDEX\.tar\.gz|[A-Za-z0-9_+.-]+\.apk)", self.path):
+            self.send_error(404)
+            return
+        try:
+            with urllib.request.urlopen("https://dl-cdn.alpinelinux.org/alpine/v3.23" + self.path,
+                                        timeout=60) as source:
+                self.send_response(200)
+                if source.length is not None:
+                    self.send_header("Content-Length", str(source.length))
+                self.end_headers()
+                shutil.copyfileobj(source, self.wfile)
+                self.server.served += 1
+        except OSError:
+            print("stage:package-transfer-failed", flush=True)
+            self.close_connection = True
+
+
+@contextlib.contextmanager
+def package_source():
+    # QEMU user networking maps 10.0.2.2 to the runner loopback. No inbound guest port is forwarded.
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), AlpinePackages) as server:
+        server.served = 0
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://10.0.2.2:{server.server_port}"
+        finally:
+            server.shutdown()
+            worker.join()
+            print(f"Signed Alpine index/package transfers: {server.served}")
 
 
 def entry(name: bytes, payload: bytes) -> bytes:
@@ -69,21 +111,23 @@ echo {marker}
             devices = ["-drive", "file=modules,format=raw,readonly=on,if=none,id=modules",
                        "-device", "virtio-blk-device,drive=modules",
                        "-netdev", "user,id=out,ipv6=off", "-device", "virtio-net-device,netdev=out"]
-        with (work / "initrd").open("ab") as stream:
-            stream.write(bytes(-stream.tell() % 4))
-            stream.write(extra + entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
-        result = subprocess.run(
-            [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "3072" if docker else "1024",
-             "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
-             *devices, "-rtc", "base=utc", "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
-             "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],
-            cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=900 if docker else 240,
-        )
+        with (package_source() if docker else contextlib.nullcontext("")) as repo:
+            init = init.replace("@REPO@", repo)
+            with (work / "initrd").open("ab") as stream:
+                stream.write(bytes(-stream.tell() % 4))
+                stream.write(extra + entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
+            result = subprocess.run(
+                [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "3072" if docker else "1024",
+                 "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
+                 *devices, "-rtc", "base=utc", "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
+                 "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],
+                cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=900 if docker else 240,
+            )
         for line in result.stdout.splitlines():
             if line.startswith(b"stage:") and line[6:].replace(b"-", b"").isalpha() and len(line) < 48:
                 print(line.decode("ascii"))
         if result.returncode or marker.encode() not in result.stdout.splitlines():
-            output = (result.stdout + result.stderr).lower()
+            output = (result.stdout.rsplit(b"stage:", 1)[-1] + result.stderr).lower()
             hints = ("dns", "temporary error", "network unreachable", "bad address", "certificate",
                      "connection refused", "permission denied", "no such package", "no such file",
                      "unable to select packages", "untrusted signature", "no space left", "not found",
