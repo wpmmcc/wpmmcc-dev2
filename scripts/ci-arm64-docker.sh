@@ -41,10 +41,13 @@ cat > /etc/apk/repositories <<'REPOS'
 REPOS
 apk update
 echo stage:package-install
-apk add docker-engine docker-cli docker-cli-compose docker-cli-buildx
+apk add docker-engine docker-cli docker-cli-compose docker-cli-buildx busybox-extras socat
+for module in bridge veth; do
+    test -d "/sys/module/$module" || modprobe "$module"
+done
 echo stage:engine
 dockerd --host unix:///run/docker.sock --storage-driver=vfs --bridge=none \
-    --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false >/tmp/daemon.log 2>&1 &
+    --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false --userland-proxy=true >/tmp/daemon.log 2>&1 &
 daemon=$!
 export DOCKER_HOST=unix:///run/docker.sock
 for n in $(seq 1 90); do
@@ -56,14 +59,21 @@ for n in $(seq 1 90); do
     sleep 1
 done
 test "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = linux/aarch64
+major=$(docker version --format '{{.Server.Version}}' | cut -d. -f1)
+test "$major" -ge 28
 docker compose version
 echo stage:compose-build
 mkdir -p /fixture/root/bin /fixture/root/lib
 cd /fixture
 cp -L /bin/busybox root/bin/
+mkdir root/http
+cp -L /bin/busybox-extras root/http/busybox
+mkdir root/www
+printf '%s' '@TOKEN@' > root/www/@TOKEN@
 cp -L /lib/ld-musl-aarch64.so.1 root/lib/
 printf '%s\n' 'FROM scratch' 'COPY root/ /' 'USER 65534:65534' 'CMD ["/bin/busybox","uname","-m"]' > Dockerfile
 cat > compose.yaml <<'YAML'
+name: fixture
 services:
   check:
     build:
@@ -72,17 +82,43 @@ services:
     network_mode: none
     read_only: true
     cap_drop: [ALL]
+  http:
+    image: fixture-check
+    command: ["/http/busybox", "httpd", "-f", "-p", "8080", "-h", "/www"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:18080:8080"]
+networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 YAML
 docker compose --progress plain build
 printf '\nstage:compose-run\n'
 arch=$(docker compose run --no-deps --rm -T check)
 printf '\nstage:verify-arch\n'
 test "$arch" = aarch64
+printf '\nstage:http-up\n'
+docker compose up -d --no-build --pull never http
+binding=$(docker compose port http 8080)
+test "$binding" = 127.0.0.1:18080
+printf '\nstage:windows-http\n'
+socat TCP4-LISTEN:18081,bind=10.0.2.15,reuseaddr,fork TCP4:127.0.0.1:18080 &
+relay=$!
+response=$(wget -T 45 -qO- @REPO@/verify-http)
+test "$response" = verified
+kill -TERM "$relay"
+rc=0
+wait "$relay" || rc=$?
+test "$rc" = 0 || test "$rc" = 143
 printf '\nstage:compose-down\n'
 docker compose --progress plain down --volumes --rmi local
 printf '\nstage:check-containers\n'
 remaining=$(docker ps -aq)
 test -z "$remaining"
+networks=$(docker network ls -q --filter label=com.docker.compose.project=fixture)
+test -z "$networks"
 printf '\nstage:daemon-term\n'
 kill -TERM "$daemon"
 printf '\nstage:daemon-wait\n'

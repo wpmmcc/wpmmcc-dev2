@@ -6,8 +6,10 @@ import http.server
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -27,6 +29,17 @@ class AlpinePackages(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/verify-http":
+            try:
+                self.server.windows_http(self.server.fixture_port, self.server.token)
+            except RuntimeError:
+                self.send_error(502)
+                return
+            self.server.verified = True
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"verified")
+            return
         if not re.fullmatch(r"/(main|community)/aarch64/(APKINDEX\.tar\.gz|[A-Za-z0-9_+.-]+\.apk)", self.path):
             self.send_error(404)
             return
@@ -46,13 +59,19 @@ class AlpinePackages(http.server.BaseHTTPRequestHandler):
 
 @contextlib.contextmanager
 def package_source():
-    # QEMU user networking maps 10.0.2.2 to the runner loopback. No inbound guest port is forwarded.
+    # The only inbound forward is a runner-loopback HTTP fixture, never the engine.
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), AlpinePackages) as server:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            server.fixture_port = reservation.getsockname()[1]
+        server.windows_http = runpy.run_path(str(Path(__file__).with_name("probe-ci-wsl2.py")))["windows_http"]
+        server.token = secrets.token_hex(16)
+        server.verified = False
         server.served = 0
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://10.0.2.2:{server.server_port}"
+            yield server
         finally:
             server.shutdown()
             worker.join()
@@ -111,8 +130,12 @@ echo {marker}
             devices = ["-drive", "file=modules,format=raw,readonly=on,if=none,id=modules",
                        "-device", "virtio-blk-device,drive=modules",
                        "-netdev", "user,id=out,ipv6=off", "-device", "virtio-net-device,netdev=out"]
-        with (package_source() if docker else contextlib.nullcontext("")) as repo:
-            init = init.replace("@REPO@", repo)
+        with (package_source() if docker else contextlib.nullcontext()) as server:
+            if docker:
+                init = init.replace("@REPO@", f"http://10.0.2.2:{server.server_port}").replace("@TOKEN@", server.token)
+                devices[devices.index("user,id=out,ipv6=off")] += (
+                    f",hostfwd=tcp:127.0.0.1:{server.fixture_port}-10.0.2.15:18081"
+                )
             with (work / "initrd").open("ab") as stream:
                 stream.write(bytes(-stream.tell() % 4))
                 stream.write(extra + entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
@@ -142,6 +165,9 @@ echo {marker}
                                f"kernel_started={b'Linux version' in result.stdout}, "
                                f"init_started={b'Run /ci-init' in result.stdout}")
         if docker:
+            if not server.verified:
+                raise RuntimeError("Missing Windows IPv4 loopback fixture verification")
+            print("[PASS] Windows ARM64 loopback returned the exact container HTTP response")
             print("[PASS] ARM64 QEMU Docker, Compose scratch build, execution, cleanup and shutdown")
         else:
             print("[PASS] Native Windows ARM64 QEMU booted and stopped offline aarch64 Linux; Docker not tested")
