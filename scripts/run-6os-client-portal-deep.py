@@ -99,10 +99,13 @@ def main() -> int:
     )
     ap.add_argument("--validation-fixtures", type=Path, help="Current-run Linux Docker validation artifacts")
     ap.add_argument("--wsl-portal", action="store_true")
+    ap.add_argument("--qemu-portal", action="store_true")
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
     if args.wsl_portal and (args.platform != "win-x64" or args.validation_fixtures):
         ap.error("WSL Portal requires win-x64 with same-host validation")
+    if args.qemu_portal and (args.platform != "win-arm64" or args.validation_fixtures):
+        ap.error("QEMU Portal requires win-arm64 with same-host validation")
 
     bin_dir = args.bin_dir.resolve()
     dist_dir = args.dist_dir.resolve()
@@ -180,7 +183,11 @@ def main() -> int:
             portal_script = "probe-ci-wsl2.py"
             portal_args = ["x86_64", "--docker", "--portal", *portal_args]
             source = "same-host-wsl2"
-        streamed("portal.cdp", portal_script, portal_args, timeout=2400,
+        if args.qemu_portal:
+            portal_script = "probe-ci-arm64-qemu.py"
+            portal_args = [os.environ["MSYS_ROOT"], "--docker", "--portal", *portal_args]
+            source = "same-host-qemu"
+        streamed("portal.cdp", portal_script, portal_args, timeout=3600 if args.qemu_portal else 2400,
                  detail=f"validation_source={source}")
 
     ui_bin = args.desktop_ui_e2e.resolve()

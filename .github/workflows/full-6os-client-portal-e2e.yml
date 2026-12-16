@@ -32,6 +32,8 @@ on:
           - windows-arm64-wsl2
           - windows-arm64-qemu
           - windows-arm64-docker
+          - windows-arm64-portal
+          - windows-arm64-delivery
   schedule:
     - cron: "30 4 * * *"
 
@@ -148,6 +150,35 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - uses: msys2/setup-msys2@v2
+        if: matrix.platform == 'win-arm64'
+        id: arm-msys
+        with:
+          msystem: CLANGARM64
+          install: mingw-w64-clang-aarch64-qemu
+      - uses: actions/setup-go@v5
+        if: matrix.platform == 'win-arm64'
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Build native ARM64 Docker tools and image downloader
+        if: matrix.platform == 'win-arm64'
+        shell: pwsh
+        run: |
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-tools"
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go install github.com/docker/cli/cmd/docker@v28.5.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $config = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-docker"
+          New-Item -ItemType Directory -Force -Path "$config/cli-plugins" | Out-Null
+          Copy-Item "$env:GOBIN/docker-compose.exe" "$config/cli-plugins/docker-compose.exe"
+          $env:GOBIN >> $env:GITHUB_PATH
+          "DOCKER_CONFIG=$config" >> $env:GITHUB_ENV
+          "MSYS_ROOT=${{ steps.arm-msys.outputs.msys2-location }}" >> $env:GITHUB_ENV
 
       - name: Install Rust toolchain & target
         uses: dtolnay/rust-toolchain@stable
@@ -357,6 +388,9 @@ jobs:
           if [[ "${{ matrix.platform }}" == win-x64 ]]; then
             CMD+=(--wsl-portal)
           fi
+          if [[ "${{ matrix.platform }}" == win-arm64 ]]; then
+            CMD+=(--qemu-portal)
+          fi
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- "${CMD[@]}"
           else
@@ -368,6 +402,9 @@ jobs:
         run: |
           if [[ "${{ matrix.platform }}" == win-x64 ]]; then
             exec python scripts/probe-ci-wsl2.py x86_64 --docker --delivery-bin-dir "${{ steps.bins.outputs.dir }}"
+          fi
+          if [[ "${{ matrix.platform }}" == win-arm64 ]]; then
+            exec python scripts/probe-ci-arm64-qemu.py "$MSYS_ROOT" --docker --delivery-bin-dir "${{ steps.bins.outputs.dir }}"
           fi
           python scripts/verify-beginner-workflow-e2e.py \
             --bin-dir ${{ steps.bins.outputs.dir }} \
@@ -644,9 +681,14 @@ jobs:
         run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
 
   windows-arm64-qemu:
-    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'windows-arm64-qemu' || inputs.scope == 'windows-arm64-docker')
+    name: win-arm64 ${{ inputs.scope }}
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["windows-arm64-qemu","windows-arm64-docker","windows-arm64-portal","windows-arm64-delivery"]'), inputs.scope)
     runs-on: windows-11-arm
-    timeout-minutes: 25
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      WPMMCC_SECRET_BACKEND: file
     permissions:
       contents: read
     steps:
@@ -661,30 +703,83 @@ jobs:
         with:
           msystem: CLANGARM64
           install: mingw-w64-clang-aarch64-qemu
+      - uses: actions/setup-go@v5
+        if: inputs.scope != 'windows-arm64-qemu'
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Build native ARM64 Docker tools and image downloader
+        if: inputs.scope != 'windows-arm64-qemu'
+        shell: pwsh
+        run: |
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-tools"
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go install github.com/docker/cli/cmd/docker@v28.5.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $config = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-docker"
+          New-Item -ItemType Directory -Force -Path "$config/cli-plugins" | Out-Null
+          Copy-Item "$env:GOBIN/docker-compose.exe" "$config/cli-plugins/docker-compose.exe"
+          $env:GOBIN >> $env:GITHUB_PATH
+          "DOCKER_CONFIG=$config" >> $env:GITHUB_ENV
       - name: Verify same-architecture offline Linux boot without WSL
         if: inputs.scope == 'windows-arm64-qemu'
         env:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT"
-      - uses: actions/setup-go@v5
-        if: inputs.scope == 'windows-arm64-docker'
-        with:
-          go-version: '1.25.x'
-          cache: false
-      - name: Prepare public ARM64 image downloader
-        if: inputs.scope == 'windows-arm64-docker'
-        shell: pwsh
-        run: |
-          $env:GOBIN = Join-Path $env:RUNNER_TEMP "ci-crane"
-          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:GOBIN >> $env:GITHUB_PATH
-      - name: Verify Docker build and Compose execution inside ARM64 QEMU
+      - name: Verify Docker build, image loading and Compose execution inside ARM64 QEMU
         if: inputs.scope == 'windows-arm64-docker'
         env:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT" --docker
-
+      - uses: pnpm/action-setup@v4
+        if: inputs.scope == 'windows-arm64-portal'
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        if: inputs.scope == 'windows-arm64-portal'
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.scope == 'windows-arm64-portal' || inputs.scope == 'windows-arm64-delivery'
+        with:
+          targets: aarch64-pc-windows-msvc
+      - name: Build native Windows ARM64 delivery CLI
+        if: inputs.scope == 'windows-arm64-delivery'
+        run: cargo build --locked --target aarch64-pc-windows-msvc -p wpmmcc-app-cli
+      - name: Build native Windows ARM64 Portal client and services
+        if: inputs.scope == 'windows-arm64-portal'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter wpmmcc-web-portal build
+          cargo build --locked --target aarch64-pc-windows-msvc -p wpmmcc-app-cli -p wpmmcc-cloud-api
+      - name: Use Edge for native ARM64 Portal CDP
+        if: inputs.scope == 'windows-arm64-portal'
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:LOCALAPPDATA\Microsoft\Edge\Application\msedge.exe"
+          )
+          $bin = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $bin) { throw "msedge.exe not found on Windows ARM64 runner" }
+          "WPMMCC_CHROME_BIN=$bin" >> $env:GITHUB_ENV
+      - name: Verify native Windows ARM64 Portal with same-host QEMU Docker
+        if: inputs.scope == 'windows-arm64-portal'
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT" --docker --portal --target-dir target/aarch64-pc-windows-msvc/debug --dist-dir apps/web-portal/dist
+      - name: Verify both real deliveries with native Windows ARM64 CLI and QEMU Docker
+        if: inputs.scope == 'windows-arm64-delivery'
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT" --docker --delivery-bin-dir target/aarch64-pc-windows-msvc/debug
   windows-arm64-wsl2:
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-wsl2'
     runs-on: windows-11-arm

@@ -98,6 +98,23 @@ def reserve_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+_qemu_container_ports_used: set[int] = set()
+
+
+def reserve_container_port() -> int:
+    configured = os.environ.get("WPMMCC_CI_QEMU_PORTS")
+    if not configured:
+        return reserve_loopback_port()
+    ports = [int(value) for value in configured.split(",")]
+    if not ports or any(not 1 <= port <= 65535 for port in ports):
+        raise RuntimeError("Invalid QEMU container port pool")
+    for port in ports:
+        if port not in _qemu_container_ports_used:
+            _qemu_container_ports_used.add(port)
+            return port
+    raise RuntimeError("QEMU container port pool exhausted")
+
+
 def clean_no_proxy_env() -> dict[str, str]:
     env = os.environ.copy()
     for var in (
@@ -1086,7 +1103,7 @@ class PortalBrowserE2E:
 
             cli_call("init", "--dir", str(project), "--name", name, "--project-type", profile)
             if level == "env_live":
-                port = reserve_loopback_port()
+                port = reserve_container_port()
                 (project / "compose.yaml").write_text(
                     "services:\n  nginx:\n    image: nginx:1.27-alpine\n"
                     f'    ports:\n      - "127.0.0.1:{port}:80"\n', encoding="utf-8")

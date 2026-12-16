@@ -109,6 +109,23 @@ def reserve_port() -> int:
         return int(sock.getsockname()[1])
 
 
+_qemu_container_ports_used: set[int] = set()
+
+
+def reserve_container_port() -> int:
+    configured = os.environ.get("WPMMCC_CI_QEMU_PORTS")
+    if not configured:
+        return reserve_port()
+    ports = [int(value) for value in configured.split(",")]
+    if not ports or any(not 1 <= port <= 65535 for port in ports):
+        raise RuntimeError("Invalid QEMU container port pool")
+    for port in ports:
+        if port not in _qemu_container_ports_used:
+            _qemu_container_ports_used.add(port)
+            return port
+    raise RuntimeError("QEMU container port pool exhausted")
+
+
 def clean_env(home_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     for k in (
@@ -2939,7 +2956,7 @@ class BeginnerWorkflowE2ERunner:
             with tarfile.open(archive_path, "r:gz") as tf:
                 tf.extractall(unpack_dir)
 
-            live_port = reserve_port()
+            live_port = reserve_container_port()
             env_example_txt = (unpack_dir / ".env.prod.example").read_text(encoding="utf-8")
             override_keys = {"APP_PORT", *(extra_env or {}).keys()}
             env_lines = [
@@ -2962,14 +2979,15 @@ class BeginnerWorkflowE2ERunner:
             config_arg = "deploy/docker-compose.prod.yml" if self.guest_docker else compose_file
             base_compose = [*docker_cmd, "compose", "-p", proj_slug_arg, "--env-file", env_file, "-f", config_arg]
             hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+            qemu = bool(os.environ.get("WPMMCC_CI_QEMU_PORTS"))
             if hosted or self.guest_docker:
                 # Narrow only the disposable copy; leave the exported archive unchanged.
                 path = Path(compose_file)
                 source = path.read_text(encoding="utf-8")
                 mapping = "${APP_PORT:-8080}:8080"
                 assert_true(source.count(mapping) == 1, "Unexpected delivery port declaration")
-                if self.guest_docker:
-                    # WSL's isolated daemon has no default bridge. Both fixture builds are offline.
+                if self.guest_docker or qemu:
+                    # Isolated guest builds use preloaded bases and cannot pull from a registry.
                     build_key = "    build:\n"
                     assert_true(source.count(build_key) == 2, "Expected API and web build contexts")
                     source = source.replace(build_key, build_key + "      network: none\n")
@@ -2977,9 +2995,9 @@ class BeginnerWorkflowE2ERunner:
                 config = subprocess.run([*base_compose, "config", "--format", "json"], cwd=unpack_dir,
                                         capture_output=True, check=True, timeout=30)
                 services = json.loads(config.stdout)["services"]
-                if self.guest_docker:
+                if self.guest_docker or qemu:
                     assert_true(all(services[key]["build"]["network"] == "none" for key in ("api", "web")),
-                                "WSL image build unexpectedly requires a network")
+                                "Guest image build unexpectedly requires a network")
                 ports = [(name, p["host_ip"], int(p["published"]), p["target"], p["protocol"])
                          for name, service in services.items() for p in service.get("ports", [])]
                 assert_true(ports == [("web", "127.0.0.1", live_port, 8080, "tcp")], "Unsafe Compose ports")
@@ -2995,7 +3013,7 @@ class BeginnerWorkflowE2ERunner:
                 return f"D-CONTAINER[{bundle_label}] compose {phase}: rc={result.returncode}, {tags}"
 
             try:
-                separate_build = (hosted and sys.platform == "darwin") or self.guest_docker is not None
+                separate_build = (hosted and sys.platform == "darwin") or self.guest_docker is not None or qemu
                 if separate_build:
                     log(f"[INFO] {bundle_label}: building delivery images on this runner")
                     build = subprocess.run([*base_compose, "build"], cwd=unpack_dir, capture_output=True,
@@ -3004,7 +3022,7 @@ class BeginnerWorkflowE2ERunner:
                         raise AssertionError(compose_failure("build", build))
                     log(f"[INFO] {bundle_label}: starting built services")
                 up_res = subprocess.run(
-                    [*base_compose, "up", "-d", "--no-build" if separate_build else "--build"],
+                    [*base_compose, "up", "-d", "--no-build" if separate_build else "--build", *(["--pull", "never"] if qemu else [])],
                     cwd=str(unpack_dir),
                     capture_output=True,
                     text=True,

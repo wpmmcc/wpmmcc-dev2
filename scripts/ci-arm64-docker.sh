@@ -137,11 +137,14 @@ remaining=$(docker ps -aq)
 test -z "$remaining"
 networks=$(docker network ls -q --filter label=com.docker.compose.project=fixture)
 test -z "$networks"
+control=stop
+@CONTROL@
 printf '\nstage:daemon-term\n'
 kill -TERM "$daemon"
 printf '\nstage:daemon-wait\n'
 wait "$daemon"
 printf '\nstage:daemon-stopped\n'
+test "$control" = stop
 GUEST
 chroot /guest /bin/sh -eu /probe.sh </dev/null
 printf '\n%s\n' '@MARKER@'
