@@ -29,6 +29,7 @@ on:
           - darwin-arm64-client
           - linux-install
           - windows-arm64-wsl2
+          - windows-arm64-qemu
   schedule:
     - cron: "30 4 * * *"
 
@@ -636,6 +637,29 @@ jobs:
           python-version: "3.12"
       - name: Boot and unregister a disposable same-architecture Linux instance
         run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
+
+  windows-arm64-qemu:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-qemu'
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: CLANGARM64
+          install: mingw-w64-clang-aarch64-qemu
+      - name: Verify same-architecture offline Linux boot without WSL
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT"
 
   windows-arm64-wsl2:
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-wsl2'
