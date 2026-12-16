@@ -12,6 +12,7 @@ import runpy
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -169,7 +170,45 @@ def windows_http(port: int, token: str) -> None:
     raise Blocked("Windows loopback HTTP: did not receive the exact fixture response")
 
 
-def docker_probe(wsl: str, name: str, delivery: pathlib.Path | None = None) -> None:
+def native_portal(name: str, engine_id: str, args: list[str]) -> None:
+    env = os.environ.copy()
+    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_HOST"] = f"npipe:////./pipe/{name}"
+    pipe = subprocess.Popen(["pwsh", "-NoProfile", "-NonInteractive", "-File",
+                             str(pathlib.Path(__file__).with_name("ci-wsl-docker-pipe.ps1")), name],
+                            stdin=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline and pipe.poll() is None:
+            info = subprocess.run(["docker", "info", "--format", "{{.ID}}"], env=env,
+                                  capture_output=True, text=True, timeout=15)
+            if info.returncode == 0:
+                if not engine_id or info.stdout.strip() != engine_id:
+                    raise Blocked("Native Windows Docker did not reach the verified guest")
+                break
+            time.sleep(1)
+        else:
+            raise Blocked("Windows Docker pipe unavailable")
+        print("[OK] Native Windows Docker and WSL engine IDs match", flush=True)
+        for script, options, timeout in (("probe-ci-local-docker.py", [], 60),
+                                         ("run-web-portal-browser-e2e.py", args, 1800)):
+            result = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name(script)), *options],
+                                    env=env, timeout=timeout)
+            if result.returncode:
+                raise Blocked(f"{script} failed on Windows")
+    finally:
+        pipe.stdin.close()
+        try:
+            if pipe.wait(timeout=20):
+                raise Blocked("Windows Docker pipe failed")
+        except subprocess.TimeoutExpired:
+            pipe.kill()
+            pipe.wait(timeout=5)
+            raise Blocked("Windows Docker pipe shutdown timed out") from None
+
+
+def docker_probe(wsl: str, name: str, delivery: pathlib.Path | None = None,
+                 portal: list[str] | None = None) -> None:
     token = uuid.uuid4().hex
     project = f"wpmmcc-{token}"
     scope = ("--distribution", name, "--user", "root", "--cd", "/", "--exec", "/usr/bin/env", "-i",
@@ -264,6 +303,8 @@ def docker_probe(wsl: str, name: str, delivery: pathlib.Path | None = None) -> N
         windows_http(port, token)
         print("[OK] Compose fixture responded on Windows IPv4 loopback", flush=True)
         verified = True
+        if portal is not None:
+            native_portal(name, docker("identify guest engine", "info", "--format", "{{.ID}}"), portal)
         if delivery is not None:
             def delivery_command(directory: pathlib.Path) -> list[str]:
                 # wsl.exe translates an absolute Windows --cd path before exec.
@@ -309,7 +350,7 @@ def docker_probe(wsl: str, name: str, delivery: pathlib.Path | None = None) -> N
 
 
 def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False,
-          delivery: pathlib.Path | None = None) -> str:
+          delivery: pathlib.Path | None = None, portal: list[str] | None = None) -> str:
     if docker and arch != "x86_64":
         raise Blocked("Docker pilot supports only x86_64 Windows runners")
     archive = download_rootfs(arch, directory)
@@ -325,7 +366,7 @@ def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False,
         if machine != arch or not KERNEL_RELEASE.fullmatch(kernel):
             raise Blocked("booted guest did not report the matching architecture and a WSL2 kernel")
         if docker:
-            docker_probe(wsl, name, delivery)
+            docker_probe(wsl, name, delivery, portal)
         return kernel
     finally:
         try:
@@ -341,9 +382,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("architecture", choices=ROOTFS_SHA256)
     parser.add_argument("--docker", action="store_true", help="also verify Docker, Compose, and Windows loopback (x86_64 only)")
-    parser.add_argument("--delivery-bin-dir", type=pathlib.Path, help="run native Windows Beginner in the verified guest lifetime")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--delivery-bin-dir", type=pathlib.Path, help="run native Windows Beginner in the verified guest lifetime")
+    mode.add_argument("--portal", nargs=argparse.REMAINDER, help="run Windows Portal against the guest engine")
     args = parser.parse_args()
     expected = args.architecture
+    if args.portal is not None and (not args.docker or "--target-dir" not in args.portal
+                                    or any(arg.startswith("--validation-fixtures") for arg in args.portal)):
+        parser.error("--portal requires --docker and a native target directory without borrowed evidence")
     if args.delivery_bin_dir and not args.docker:
         parser.error("--delivery-bin-dir requires --docker")
     if args.docker and expected != "x86_64":
@@ -355,7 +401,8 @@ def main() -> int:
         return 1
     try:
         with tempfile.TemporaryDirectory(prefix="wpmmcc-ci-wsl2-") as path:
-            release = probe(wsl, expected, pathlib.Path(path), docker=args.docker, delivery=args.delivery_bin_dir)
+            release = probe(wsl, expected, pathlib.Path(path), docker=args.docker,
+                            delivery=args.delivery_bin_dir, portal=args.portal)
     except Blocked as error:
         print(f"[BLOCKED] {error}")
         return 1

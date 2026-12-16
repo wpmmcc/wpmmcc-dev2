@@ -98,8 +98,11 @@ def main() -> int:
         help="Desktop binary built with --features ui-e2e",
     )
     ap.add_argument("--validation-fixtures", type=Path, help="Current-run Linux Docker validation artifacts")
+    ap.add_argument("--wsl-portal", action="store_true")
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
+    if args.wsl_portal and (args.platform != "win-x64" or args.validation_fixtures):
+        ap.error("WSL Portal requires win-x64 with same-host validation")
 
     bin_dir = args.bin_dir.resolve()
     dist_dir = args.dist_dir.resolve()
@@ -172,7 +175,12 @@ def main() -> int:
         if args.validation_fixtures:
             portal_args.extend(["--validation-fixtures", str(args.validation_fixtures.resolve())])
         source = "linux-docker-artifact" if args.validation_fixtures else "local-docker"
-        streamed("portal.cdp", "run-web-portal-browser-e2e.py", portal_args, timeout=2400,
+        portal_script = "run-web-portal-browser-e2e.py"
+        if args.wsl_portal:
+            portal_script = "probe-ci-wsl2.py"
+            portal_args = ["x86_64", "--docker", "--portal", *portal_args]
+            source = "same-host-wsl2"
+        streamed("portal.cdp", portal_script, portal_args, timeout=2400,
                  detail=f"validation_source={source}")
 
     ui_bin = args.desktop_ui_e2e.resolve()

@@ -24,6 +24,7 @@ on:
           - windows-wsl2
           - windows-x64-docker
           - windows-x64-delivery
+          - windows-x64-portal
           - darwin-x64-docker
           - darwin-arm64-docker
           - darwin-arm64-client
@@ -353,6 +354,9 @@ jobs:
             --platform "${{ matrix.platform }}"
             --desktop-ui-e2e "$UI_BIN"
             --report "docs/local-6os-client-portal-${{ matrix.platform }}.json")
+          if [[ "${{ matrix.platform }}" == win-x64 ]]; then
+            CMD+=(--wsl-portal)
+          fi
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- "${CMD[@]}"
           else
@@ -692,7 +696,7 @@ jobs:
 
   windows-x64-docker:
     name: win-x64 ${{ inputs.scope }}
-    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'windows-x64-docker' || inputs.scope == 'windows-x64-delivery')
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["windows-x64-docker","windows-x64-delivery","windows-x64-portal"]'), inputs.scope)
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -714,20 +718,20 @@ jobs:
         if: inputs.scope == 'windows-x64-docker'
         run: python scripts/probe-ci-wsl2.py x86_64 --docker
       - uses: pnpm/action-setup@v4
-        if: inputs.scope == 'windows-x64-delivery'
+        if: inputs.scope != 'windows-x64-docker'
         with:
           version: 12
       - uses: actions/setup-node@v4
-        if: inputs.scope == 'windows-x64-delivery'
+        if: inputs.scope != 'windows-x64-docker'
         with:
           node-version: "22"
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-        if: inputs.scope == 'windows-x64-delivery'
+        if: inputs.scope != 'windows-x64-docker'
         with:
           targets: x86_64-pc-windows-msvc
       - name: Build native Windows client and services
-        if: inputs.scope == 'windows-x64-delivery'
+        if: inputs.scope != 'windows-x64-docker'
         shell: bash
         run: |
           set -euo pipefail
@@ -738,6 +742,12 @@ jobs:
       - name: Verify Windows export and HTTP with same-job WSL2 Compose
         if: inputs.scope == 'windows-x64-delivery'
         run: python scripts/probe-ci-wsl2.py x86_64 --docker --delivery-bin-dir target/x86_64-pc-windows-msvc/debug
+      - name: Verify native Windows Portal against this runner's Docker engine
+        if: inputs.scope == 'windows-x64-portal'
+        run: |
+          pnpm --filter wpmmcc-web-portal build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/probe-ci-wsl2.py x86_64 --docker --portal --target-dir target/x86_64-pc-windows-msvc/debug --dist-dir apps/web-portal/dist
 
   darwin-arm64-docker:
     name: darwin-arm64 same-host Docker readiness
