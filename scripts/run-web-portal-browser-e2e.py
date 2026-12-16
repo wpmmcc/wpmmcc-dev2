@@ -855,7 +855,9 @@ class PortalBrowserE2E:
         self.spa_server: StaticSpaServer | None = None
         self.cloud_port = reserve_loopback_port()
         self.cloud_url = f"http://127.0.0.1:{self.cloud_port}"
-        self.cdp_port = reserve_loopback_port()
+        self.hosted_intel_mac = (sys.platform == "darwin" and os.getenv("GITHUB_ACTIONS") == "true"
+                                 and os.getenv("RUNNER_ARCH") == "X64")
+        self.cdp_port = 0 if self.hosted_intel_mac else reserve_loopback_port()
 
         self.cloud_proc: subprocess.Popen[bytes] | None = None
         self.chrome_proc: subprocess.Popen[bytes] | None = None
@@ -950,8 +952,8 @@ class PortalBrowserE2E:
         self.chrome_proc = subprocess.Popen(
             chrome_cmd,
             env=clean_no_proxy_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL if self.hosted_intel_mac else subprocess.PIPE,
+            stderr=subprocess.DEVNULL if self.hosted_intel_mac else subprocess.PIPE,
         )
 
         ws_url = self._discover_page_ws_url()
@@ -959,10 +961,13 @@ class PortalBrowserE2E:
         log(f"Connected to Headless Chrome CDP on 127.0.0.1:{self.cdp_port}")
 
     def _discover_page_ws_url(self) -> str:
-        list_url = f"http://127.0.0.1:{self.cdp_port}/json/list"
-        deadline = time.monotonic() + 20.0
+        started = time.monotonic()
+        deadline = started + (90.0 if self.hosted_intel_mac else 20.0)
+        phase = "DevToolsActivePort" if not self.cdp_port else "target list"
         while time.monotonic() < deadline:
             if self.chrome_proc is not None and self.chrome_proc.poll() is not None:
+                if self.hosted_intel_mac:
+                    raise RuntimeError(f"Chrome exited during {phase} (code={self.chrome_proc.returncode})")
                 out, err = self.chrome_proc.communicate()
                 raise RuntimeError(
                     f"Chrome exited early (code={self.chrome_proc.returncode}):\n"
@@ -970,15 +975,26 @@ class PortalBrowserE2E:
                     f"STDERR:\n{err.decode(errors='replace')}"
                 )
             try:
+                if not self.cdp_port:
+                    # Chrome publishes its bound port in the fresh profile when launched with port 0.
+                    active = (self.chrome_profile_dir / "DevToolsActivePort").read_text(encoding="ascii")
+                    port, path, *_ = active.splitlines()
+                    if not path.startswith("/devtools/browser/") or not 0 < int(port) <= 65535:
+                        raise ValueError("Incomplete Chrome endpoint")
+                    self.cdp_port = int(port)
+                    phase = "target list"
+                    log(f"Chrome CDP port ready after {time.monotonic() - started:.1f}s")
+                list_url = f"http://127.0.0.1:{self.cdp_port}/json/list"
                 status, targets = http_json(list_url, timeout=3.0)
                 if status == 200 and isinstance(targets, list):
+                    phase = "page target"
                     for target in targets:
                         if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
                             return str(target["webSocketDebuggerUrl"])
             except Exception:
                 pass
             time.sleep(0.15)
-        raise RuntimeError(f"Timed out waiting for Chrome CDP target list at {list_url}")
+        raise RuntimeError(f"Timed out waiting for Chrome CDP {phase} after {time.monotonic() - started:.1f}s")
 
     def _settle_order_webhook(self, order_id: str) -> None:
         raw_body = json.dumps({"order_id": order_id}).encode("utf-8")
