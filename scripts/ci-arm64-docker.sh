@@ -12,7 +12,7 @@ echo stage:virtio
 modprobe -a virtio_mmio virtio_blk virtio_net squashfs || true
 for n in $(seq 1 30); do
     set -- /sys/block/vd*
-    if [ "$#" = 4 ] && [ -d /sys/class/net/eth0 ]; then break; fi
+    if [ "$#" = "$((4 + @DELIVERY@))" ] && [ -d /sys/class/net/eth0 ]; then break; fi
     sleep 1
 done
 echo stage:rootfs
@@ -26,6 +26,11 @@ for device in /sys/block/vd*; do
     case "$serial" in
         modules) mount -t squashfs -o ro "/dev/${device##*/}" /guest/modules ;;
         image[012]) ln -s "/dev/${device##*/}" "/guest/$serial" ;;
+        delivery)
+            test @DELIVERY@ = 1
+            test "$(cat "$device/ro")" = 0
+            test "$(cat "$device/size")" = 25165824
+            ln -s "/dev/${device##*/}" /guest/delivery ;;
         *) exit 1 ;;
     esac
 done
@@ -37,7 +42,7 @@ ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 # Keep the script off stdin so Compose cannot consume subsequent shell commands.
 cat > /guest/probe.sh <<'GUEST'
-trap 'rc=$?; printf "\nguest-exit:%s\n" "$rc"; if [ "$rc" != 0 ]; then df -h /; df -i /; fi' EXIT
+trap 'rc=$?; printf "\nguest-exit:%s\n" "$rc"; if [ "$rc" != 0 ]; then df -h / /var/lib; df -i / /var/lib; fi' EXIT
 echo stage:cgroups
 mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
@@ -51,6 +56,19 @@ REPOS
 apk update
 echo stage:package-install
 apk add docker-engine docker-cli docker-cli-compose docker-cli-buildx busybox-extras socat
+if [ @DELIVERY@ = 1 ]; then
+    echo stage:delivery-storage
+    apk add e2fsprogs
+    grep -qw ext4 /proc/filesystems || modprobe ext4
+    test -b /delivery
+    mkfs.ext4 -q -m 0 /delivery
+    mkdir -p /var/lib
+    mount -t ext4 /delivery /var/lib
+    grep -q ' /var/lib ext4 rw,' /proc/mounts
+    mkdir -p /var/lib/docker-tmp
+    export DOCKER_TMPDIR=/var/lib/docker-tmp
+    df -h /var/lib
+fi
 for module in bridge veth; do
     test -d "/sys/module/$module" || modprobe "$module"
 done
@@ -152,6 +170,11 @@ kill -TERM "$daemon"
 printf '\nstage:daemon-wait\n'
 wait "$daemon"
 printf '\nstage:daemon-stopped\n'
+if [ @DELIVERY@ = 1 ]; then
+    df -h /var/lib
+    umount /var/lib
+    echo stage:delivery-unmounted
+fi
 test "$relay_failed" = 0
 test "$control" = stop
 GUEST

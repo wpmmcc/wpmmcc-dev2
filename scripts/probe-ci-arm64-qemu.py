@@ -328,6 +328,12 @@ echo {marker}
                        "-device", "virtio-blk-device,drive=modules,serial=modules",
                        *image_disks(work),
                        "-netdev", "user,id=out,ipv6=off", "-device", "virtio-net-device,netdev=out"]
+            init = init.replace("@DELIVERY@", "1" if mode == "delivery" else "0")
+            if mode == "delivery":
+                subprocess.run([qemu.with_name("qemu-img.exe"), "create", "-f", "qcow2",
+                                "delivery.qcow2", "12G"], cwd=work, check=True, timeout=30)
+                devices.extend(["-drive", "file=delivery.qcow2,format=qcow2,if=none,id=delivery",
+                                "-device", "virtio-blk-device,drive=delivery,serial=delivery"])
         with (package_source() if docker else contextlib.nullcontext()) as server:
             if docker:
                 init = init.replace("@REPO@", f"http://10.0.2.2:{server.server_port}").replace("@TOKEN@", server.token)
@@ -373,7 +379,7 @@ echo {marker}
                      "read-only file system", "not supported", "unable to lock", "cannot connect")
             print("Guest diagnostics:", [hint for hint in hints if hint.encode() in output])
             for line in lines:
-                if re.fullmatch(rb"tmpfs\s+[\d.KMGT\s]+%\s+/", line):
+                if re.fullmatch(rb"(?:tmpfs|/dev/vd[a-z]|/delivery)\s+[\d.KMGT\s]+%\s+/(?:var/lib)?", line):
                     print("Guest storage:", line.decode("ascii"))
             detail = f"; native={native_error}" if native_error else ""
             raise RuntimeError(f"ARM64 guest probe incomplete: exit={result.returncode}, "
