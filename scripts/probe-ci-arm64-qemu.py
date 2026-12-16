@@ -32,7 +32,8 @@ def main() -> None:
         with urllib.request.urlopen(URL, timeout=60) as response, bundle.open("wb") as output:
             while chunk := response.read(1024 * 1024):
                 output.write(chunk)
-                if output.tell() > 256 * 1024 * 1024:
+                # Alpine 3.23.2 aarch64 netboot includes 402 MiB of kernel and module archives.
+                if output.tell() > 416 * 1024 * 1024:
                     raise RuntimeError("Unexpected netboot archive size")
         with bundle.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
