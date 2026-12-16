@@ -85,6 +85,23 @@ def entry(name: bytes, payload: bytes) -> bytes:
     return header + bytes(-len(header) % 4) + payload + bytes(-len(payload) % 4)
 
 
+def image_disks(work: Path) -> list[str]:
+    config = work / "empty-docker-config"
+    config.mkdir()
+    env = {**os.environ, "DOCKER_CONFIG": str(config)}
+    devices = []
+    for index, image in enumerate(("nginx:1.27-alpine", "python:3.12-slim", "postgres:16-alpine")):
+        disk = f"image{index}"
+        print(f"Preparing public linux/arm64 {image}", flush=True)
+        subprocess.run(["crane", "pull", "--platform", "linux/arm64", "docker.io/library/" + image, disk],
+                       cwd=work, env=env, check=True, timeout=180)
+        if (work / disk).stat().st_size % 512:
+            raise RuntimeError("Expected sector-aligned Docker image tar")
+        devices.extend(["-drive", f"file={disk},format=raw,readonly=on,if=none,id={disk}",
+                        "-device", f"virtio-blk-device,drive={disk},serial={disk}"])
+    return devices
+
+
 def main() -> None:
     if os.name != "nt" or os.environ.get("RUNNER_ARCH") != "ARM64" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Expected the Windows ARM64 GitHub runner")
@@ -128,7 +145,8 @@ echo {marker}
             extra = entry(b"root.tar.gz", root)
             init = Path(__file__).with_name("ci-arm64-docker.sh").read_text(encoding="utf-8").replace("@MARKER@", marker)
             devices = ["-drive", "file=modules,format=raw,readonly=on,if=none,id=modules",
-                       "-device", "virtio-blk-device,drive=modules",
+                       "-device", "virtio-blk-device,drive=modules,serial=modules",
+                       *image_disks(work),
                        "-netdev", "user,id=out,ipv6=off", "-device", "virtio-net-device,netdev=out"]
         with (package_source() if docker else contextlib.nullcontext()) as server:
             if docker:

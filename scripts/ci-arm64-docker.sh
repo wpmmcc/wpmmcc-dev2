@@ -11,7 +11,8 @@ test "$(uname -m)" = aarch64
 echo stage:virtio
 modprobe -a virtio_mmio virtio_blk virtio_net squashfs || true
 for n in $(seq 1 30); do
-    if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi
+    set -- /sys/block/vd*
+    if [ "$#" = 4 ] && [ -d /sys/class/net/eth0 ]; then break; fi
     sleep 1
 done
 echo stage:rootfs
@@ -19,7 +20,15 @@ mkdir /guest
 mount -t tmpfs -o size=2G tmpfs /guest
 tar -xzf /root.tar.gz -C /guest
 mkdir -p /guest/modules /guest/run /guest/sys /guest/dev /guest/proc
-mount -t squashfs -o ro /dev/vda /guest/modules
+# virtio-mmio enumeration order depends on kernel device discovery.
+for device in /sys/block/vd*; do
+    serial=$(cat "$device/serial")
+    case "$serial" in
+        modules) mount -t squashfs -o ro "/dev/${device##*/}" /guest/modules ;;
+        image[012]) ln -s "/dev/${device##*/}" "/guest/$serial" ;;
+        *) exit 1 ;;
+    esac
+done
 ln -s /modules/modules /guest/lib/modules
 for fs in dev proc sys; do mount -o bind "/$fs" "/guest/$fs"; done
 echo stage:network
@@ -62,6 +71,15 @@ test "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = linux/aarch64
 major=$(docker version --format '{{.Server.Version}}' | cut -d. -f1)
 test "$major" -ge 28
 docker compose version
+echo stage:load-images
+index=0
+for image in nginx:1.27-alpine python:3.12-slim postgres:16-alpine; do
+    docker load < "/image$index"
+    platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+    test "$platform" = linux/arm64
+    index=$((index+1))
+done
+echo stage:images-verified
 echo stage:compose-build
 mkdir -p /fixture/root/bin /fixture/root/lib
 cd /fixture

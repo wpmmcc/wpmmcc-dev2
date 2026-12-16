@@ -666,6 +666,19 @@ jobs:
         env:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT"
+      - uses: actions/setup-go@v5
+        if: inputs.scope == 'windows-arm64-docker'
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Prepare public ARM64 image downloader
+        if: inputs.scope == 'windows-arm64-docker'
+        shell: pwsh
+        run: |
+          $env:GOBIN = Join-Path $env:RUNNER_TEMP "ci-crane"
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:GOBIN >> $env:GITHUB_PATH
       - name: Verify Docker build and Compose execution inside ARM64 QEMU
         if: inputs.scope == 'windows-arm64-docker'
         env:
