@@ -354,6 +354,7 @@ echo {marker}
                 stream.write(extra + entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
             result = subprocess.run(
                 [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "4096" if docker else "1024",
+                 "-smp", "2" if mode == "delivery" else "1",
                  "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
                  *devices, "-rtc", "base=utc", "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
                  "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],

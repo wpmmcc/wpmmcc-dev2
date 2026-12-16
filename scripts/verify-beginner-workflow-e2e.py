@@ -3036,14 +3036,24 @@ class BeginnerWorkflowE2ERunner:
                 if up_res.returncode:
                     if hosted and emulated:
                         for service in services:
-                            ids = subprocess.check_output([*base_compose, "ps", "-aq", service],
-                                                          cwd=unpack_dir, text=True, timeout=30).split()
-                            for cid in ids:
-                                codes = subprocess.check_output(
-                                    [*docker_cmd, "inspect", "--format",
-                                     "{{range .State.Health.Log}}{{.ExitCode}} {{end}}", cid],
-                                    cwd=unpack_dir, text=True, timeout=30)
-                                log(f"[INFO] {service} health exit codes: {[int(c) for c in codes.split()]}")
+                            try:
+                                ids = subprocess.check_output([*base_compose, "ps", "-aq", service],
+                                                              cwd=unpack_dir, text=True, timeout=30).split()
+                                for cid in ids:
+                                    data = subprocess.check_output(
+                                        [*docker_cmd, "inspect", "--format", '{{json (index .State "Health")}}', cid],
+                                        cwd=unpack_dir, timeout=30)
+                                    health = json.loads(data) or {}
+                                    log(f"[INFO] {service} health: {health.get('Status', 'not started')}")
+                                    for probe in health.get("Log") or []:
+                                        output = probe["Output"].lower()
+                                        hints = ("timeout", "timed out", "deadline exceeded", "exec failed",
+                                                 "permission denied", "not found", "connection refused",
+                                                 "traceback", "no such file", "resource temporarily unavailable")
+                                        tags = [hint for hint in hints if hint in output]
+                                        log(f"[INFO] {service} probe exit={probe['ExitCode']} hints={tags}")
+                            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+                                log(f"[INFO] {service} health unavailable: {type(exc).__name__}")
                     raise AssertionError(compose_failure("up", up_res))
 
                 if hosted:
