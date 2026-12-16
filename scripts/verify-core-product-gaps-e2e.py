@@ -149,7 +149,8 @@ class GapsHarness:
 
         # Saved override must change Effective without clobbering Recommended.
         prev_max = int(data.get("max_concurrent_stacks") or 1)
-        new_max = 2 if prev_max != 2 else 3
+        # Recommendations are capped at 8, while explicit overrides can reach 64.
+        new_max = 9 if prev_max != 9 else 10
         rc_s, env_s, _ = self.run_cli(
             ["hw", "fit-policy-set", "--max-concurrent-stacks", str(new_max)]
         )
@@ -162,11 +163,22 @@ class GapsHarness:
             and (sdata.get("overrides") or {}).get("max_concurrent_stacks") == new_max,
             f"effective={sdata.get('max_concurrent_stacks')} overrides={sdata.get('overrides')}",
         )
-        rec_after = (sdata.get("recommended") or {}).get("max_concurrent_stacks")
+        # Available RAM is sampled on every call, including the save. Check each
+        # recommendation against its own budget, not a stale free-memory sample.
+        def valid_recommendation(rec: dict) -> bool:
+            budget = rec.get("workload_budget_mib")
+            return (type(budget) is int and budget >= 0
+                    and rec.get("median_stack_mib") == 1536
+                    and rec.get("max_concurrent_stacks") == min(8, max(1, budget // 1536)))
+
+        rec_after = sdata.get("recommended") or {}
+        stable_fields = ("memory_reserve_mib", "heavy_start_parallel", "strict_mode", "auto_hibernate_idle")
         self.mark(
             "fit.recommended.unchanged_by_save",
-            rec_after == recommended.get("max_concurrent_stacks"),
-            f"recommended_max={rec_after}",
+            all(valid_recommendation(rec) for rec in (recommended, policy.get("recommended") or {}, rec_after))
+            and all(k in recommended and recommended[k] == rec_after.get(k) for k in stable_fields)
+            and rec_after.get("max_concurrent_stacks") != new_max,
+            f"recommended_max={rec_after.get('max_concurrent_stacks')} override={new_max}",
         )
 
         rc_d, env_d, _ = self.run_cli(

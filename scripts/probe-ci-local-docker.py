@@ -5,6 +5,7 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 
 
 def command_output(*args: str) -> str | None:
@@ -49,7 +50,15 @@ def main() -> int:
         print("[BLOCKED] No selected local Docker socket or named pipe; not contacting a remote endpoint")
         return 1
 
-    info = command_output(docker, "--host", host, "info", "--format", "{{.OSType}} {{.Architecture}}")
+    # Colima can publish its socket before the guest daemon answers Docker requests.
+    attempts = 8 if system == "Darwin" and os.getenv("GITHUB_ACTIONS") == "true" else 1
+    for attempt in range(attempts):
+        if attempt:
+            print(f"Waiting for local Docker engine ({attempt + 1}/{attempts})", flush=True)
+            time.sleep(5)
+        info = command_output(docker, "--host", host, "info", "--format", "{{.OSType}} {{.Architecture}}")
+        if info:
+            break
     fields = info.split() if info else []
     if len(fields) != 2:
         print("[BLOCKED] Docker engine not responding on the local endpoint")
