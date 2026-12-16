@@ -32,9 +32,6 @@ project="$base/project"
 mkdir "$base"
 mkdir -p "$base/home" "$base/client" "$project/root/bin" "$project/root/lib" "$project/root/www"
 chmod 755 "$project/root" "$project/root/bin" "$project/root/lib" "$project/root/www"
-cp -L /bin/busybox "$project/root/bin/busybox"
-cp -L /lib/ld-musl-x86_64.so.1 "$project/root/lib/ld-musl-x86_64.so.1"
-chmod 755 "$project/root/bin/busybox" "$project/root/lib/ld-musl-x86_64.so.1"
 printf '%s' "$1" > "$project/root/www/$1"
 chmod 644 "$project/root/www/$1"
 cat > "$base/repositories" <<'EOF'
@@ -203,7 +200,15 @@ def docker_probe(wsl: str, name: str) -> None:
     guest("prepare pinned BusyBox fixture", "/bin/sh", "-eu", "-s", "--", token, f"wp{token[:12]}", payload=FIXTURE)
     guest("install signed Alpine v3.23 Docker packages", "/sbin/apk", "add", "--no-cache",
           "--repositories-file", f"{DOCKER_DIR}/repositories", "docker-engine", "docker-cli", "docker-cli-compose",
-          "docker-cli-buildx", timeout=150)
+          "docker-cli-buildx", "busybox-extras", timeout=150)
+    # Alpine 3.23 ships httpd only in busybox-extras, not the rootfs BusyBox.
+    guest("verify scratch httpd", "/bin/sh", "-eu", "-s", payload=b"""
+        root=/tmp/wpmmcc-ci-docker/project/root
+        cp -L /bin/busybox-extras "$root/bin/busybox"
+        cp -L /lib/ld-musl-x86_64.so.1 "$root/lib/ld-musl-x86_64.so.1"
+        chmod 755 "$root/bin/busybox" "$root/lib/ld-musl-x86_64.so.1"
+        chroot "$root" /bin/busybox --list | grep -qx httpd
+    """)
     print("[OK] Installed Docker packages from signed Alpine v3.23 repositories", flush=True)
 
     try:
@@ -248,7 +253,7 @@ def docker_probe(wsl: str, name: str) -> None:
         touched_project = True
         compose("build pinned scratch fixture", "build", timeout=120)
         compose("start loopback fixture", "up", "--detach", "--no-build", "--pull", "never")
-        container = compose("identify Compose fixture", "ps", "--quiet", "fixture")
+        container = compose("identify Compose fixture", "ps", "--quiet", "--no-trunc", "fixture")
         if not re.fullmatch(r"[0-9a-f]{64}", container):
             raise Blocked("identify Compose fixture: expected a single running container")
         port = fixture_port(docker("inspect Compose bindings", "inspect", "--format",

@@ -104,7 +104,8 @@ class ProbeTest(unittest.TestCase):
         stages, calls = self.run_probe()
         self.assertEqual(stages, [
             "import WSL2 guest", "boot WSL2 guest", "read WSL2 kernel", "read WSL networking mode",
-            "prepare pinned BusyBox fixture", "install signed Alpine v3.23 Docker packages", "start daemon",
+            "prepare pinned BusyBox fixture", "install signed Alpine v3.23 Docker packages",
+            "verify scratch httpd", "start daemon",
             "read Docker Engine version", "verify Docker Engine platform", "verify Docker Compose plugin",
             "check Compose configuration", "build pinned scratch fixture", "start loopback fixture",
             "identify Compose fixture", "inspect Compose bindings", "Windows HTTP", "remove Compose fixture",
@@ -124,6 +125,12 @@ class ProbeTest(unittest.TestCase):
             b"https://dl-cdn.alpinelinux.org/alpine/v3.23/community",
         ])
         self.assertNotIn("--allow-untrusted", calls["install signed Alpine v3.23 Docker packages"][0])
+        self.assertIn("busybox-extras", calls["install signed Alpine v3.23 Docker packages"][0])
+        self.assertIn(b"grep -qx httpd", calls["verify scratch httpd"][1]["payload"])
+
+    def test_missing_httpd_stops_before_daemon_start(self):
+        stages, _ = self.run_probe(fail="verify scratch httpd")
+        self.assertEqual(stages[-2:], ["verify scratch httpd", "unregister temporary guest"])
 
     def test_non_nat_never_installs_docker(self):
         stages, _ = self.run_probe(networking="mirrored")
