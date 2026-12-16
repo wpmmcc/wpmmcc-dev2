@@ -1,4 +1,4 @@
-"""Boot a checksum-pinned offline Linux guest on GitHub's Windows ARM64 runner."""
+"""Boot a pinned ARM guest on hosted Windows, optionally exercising guest Docker."""
 
 import hashlib
 import os
@@ -13,6 +13,8 @@ import urllib.request
 
 URL = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-netboot-3.23.2-aarch64.tar.gz"
 SHA256 = "a1427c715165877c05bff0c827e6dfcc91d33b581a3ecb52e3e0d20db3ff987c"
+ROOT_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.2-aarch64.tar.gz"
+ROOT_SHA = "0a6c278a906bb7dc1c14f3dae426b4494280cdc421697977459bd37f91287d09"
 
 
 def entry(name: bytes, payload: bytes) -> bytes:
@@ -26,6 +28,9 @@ def main() -> None:
     if os.name != "nt" or os.environ.get("RUNNER_ARCH") != "ARM64" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Expected the Windows ARM64 GitHub runner")
     qemu = Path(sys.argv[1]) / "clangarm64/bin/qemu-system-aarch64.exe"
+    docker = sys.argv[2:] == ["--docker"]
+    if sys.argv[2:] and not docker:
+        raise ValueError("Unexpected probe mode")
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         work = Path(tmp)
         bundle = work / "netboot.tar.gz"
@@ -39,7 +44,10 @@ def main() -> None:
             if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
                 raise RuntimeError("Netboot archive checksum mismatch")
         with tarfile.open(bundle, "r:gz") as archive:
-            for prefix, target in (("vmlinuz", "kernel"), ("initramfs", "initrd")):
+            parts = [("vmlinuz", "kernel"), ("initramfs", "initrd")]
+            if docker:
+                parts.append(("modloop", "modules"))
+            for prefix, target in parts:
                 member, = [m for m in archive if m.isfile() and Path(m.name).name == prefix + "-lts"]
                 (work / target).write_bytes(archive.extractfile(member).read())
         marker = "wpmmcc-boot-" + secrets.token_hex(12)
@@ -49,21 +57,39 @@ test "$(/bin/busybox uname -m)" = aarch64
 echo {marker}
 /bin/busybox poweroff -f
 """
+        extra = b""
+        devices = ["-nic", "none"]
+        if docker:
+            with urllib.request.urlopen(ROOT_URL, timeout=60) as response:
+                root = response.read(8 * 1024 * 1024)
+            if hashlib.sha256(root).hexdigest() != ROOT_SHA:
+                raise RuntimeError("ARM rootfs checksum mismatch")
+            extra = entry(b"root.tar.gz", root)
+            init = Path(__file__).with_name("ci-arm64-docker.sh").read_text(encoding="utf-8").replace("@MARKER@", marker)
+            devices = ["-drive", "file=modules,format=raw,readonly=on,if=none,id=modules",
+                       "-device", "virtio-blk-device,drive=modules",
+                       "-netdev", "user,id=out,ipv6=off", "-device", "virtio-net-device,netdev=out"]
         with (work / "initrd").open("ab") as stream:
             stream.write(bytes(-stream.tell() % 4))
-            stream.write(entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
+            stream.write(extra + entry(b"ci-init", init.encode()) + entry(b"TRAILER!!!", b""))
         result = subprocess.run(
-            [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "1024",
+            [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "3072" if docker else "1024",
              "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
-             "-nic", "none", "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
+             *devices, "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
              "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],
-            cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=240,
+            cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=900 if docker else 240,
         )
+        for line in result.stdout.splitlines():
+            if line.startswith(b"stage:") and line[6:].replace(b"-", b"").isalpha() and len(line) < 48:
+                print(line.decode("ascii"))
         if result.returncode or marker.encode() not in result.stdout.splitlines():
             raise RuntimeError(f"ARM64 guest boot not confirmed: exit={result.returncode}, "
                                f"kernel_started={b'Linux version' in result.stdout}, "
                                f"init_started={b'Run /ci-init' in result.stdout}")
-        print("[PASS] Native Windows ARM64 QEMU booted and stopped offline aarch64 Linux; Docker not tested")
+        if docker:
+            print("[PASS] ARM64 QEMU Docker, Compose scratch build, execution, cleanup and shutdown")
+        else:
+            print("[PASS] Native Windows ARM64 QEMU booted and stopped offline aarch64 Linux; Docker not tested")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ on:
           - linux-install
           - windows-arm64-wsl2
           - windows-arm64-qemu
+          - windows-arm64-docker
   schedule:
     - cron: "30 4 * * *"
 
@@ -639,7 +640,7 @@ jobs:
         run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
 
   windows-arm64-qemu:
-    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-qemu'
+    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'windows-arm64-qemu' || inputs.scope == 'windows-arm64-docker')
     runs-on: windows-11-arm
     timeout-minutes: 25
     permissions:
@@ -657,9 +658,15 @@ jobs:
           msystem: CLANGARM64
           install: mingw-w64-clang-aarch64-qemu
       - name: Verify same-architecture offline Linux boot without WSL
+        if: inputs.scope == 'windows-arm64-qemu'
         env:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT"
+      - name: Verify Docker build and Compose execution inside ARM64 QEMU
+        if: inputs.scope == 'windows-arm64-docker'
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT" --docker
 
   windows-arm64-wsl2:
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-wsl2'

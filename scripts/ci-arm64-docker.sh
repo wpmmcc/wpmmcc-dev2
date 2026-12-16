@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s
+trap '/bin/busybox poweroff -f' EXIT
+echo stage:mount
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+test "$(uname -m)" = aarch64
+echo stage:virtio
+modprobe -a virtio_mmio virtio_blk virtio_net squashfs || true
+for n in $(seq 1 30); do
+    if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi
+    sleep 1
+done
+echo stage:rootfs
+mkdir /guest
+mount -t tmpfs -o size=2G tmpfs /guest
+tar -xzf /root.tar.gz -C /guest
+mkdir -p /guest/modules /guest/run /guest/sys /guest/dev /guest/proc
+mount -t squashfs -o ro /dev/vda /guest/modules
+ln -s /modules/modules /guest/lib/modules
+for fs in dev proc sys; do mount -o bind "/$fs" "/guest/$fs"; done
+echo stage:network
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+echo "nameserver 10.0.2.3" > /guest/etc/resolv.conf
+chroot /guest /bin/sh -eu <<'GUEST'
+echo stage:cgroups
+mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+echo stage:signed-packages
+apk add --no-cache docker-engine docker-cli docker-cli-compose docker-cli-buildx
+echo stage:engine
+dockerd --host unix:///run/docker.sock --storage-driver=vfs --bridge=none \
+    --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false >/tmp/daemon.log 2>&1 &
+daemon=$!
+export DOCKER_HOST=unix:///run/docker.sock
+for n in $(seq 1 90); do
+    kill -0 "$daemon"
+    if [ -S /run/docker.sock ] && docker info >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+test "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = linux/aarch64
+docker compose version
+echo stage:compose-build
+mkdir -p /fixture/root/bin /fixture/root/lib
+cd /fixture
+cp -L /bin/busybox root/bin/
+cp -L /lib/ld-musl-aarch64.so.1 root/lib/
+printf '%s\n' 'FROM scratch' 'COPY root/ /' 'USER 65534:65534' 'CMD ["/bin/busybox","uname","-m"]' > Dockerfile
+cat > compose.yaml <<'YAML'
+services:
+  check:
+    build:
+      context: .
+      network: none
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+YAML
+docker compose build
+echo stage:compose-run
+test "$(docker compose run --no-deps --rm -T check)" = aarch64
+echo stage:cleanup
+docker compose down --volumes --rmi local
+test -z "$(docker ps -aq)"
+kill -TERM "$daemon"
+wait "$daemon"
+GUEST
+echo @MARKER@
