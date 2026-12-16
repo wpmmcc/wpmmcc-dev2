@@ -123,10 +123,14 @@ echo {marker}
                  "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],
                 cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=900 if docker else 240,
             )
-        for line in result.stdout.splitlines():
-            if line.startswith(b"stage:") and line[6:].replace(b"-", b"").isalpha() and len(line) < 48:
+        lines = result.stdout.splitlines()
+        for line in lines:
+            if re.fullmatch(rb"stage:[a-z-]{1,41}|(?:guest|init)-exit:[0-9]{1,3}", line):
                 print(line.decode("ascii"))
-        if result.returncode or marker.encode() not in result.stdout.splitlines():
+        required = [marker.encode()]
+        if docker:
+            required.extend([b"stage:daemon-stopped", b"guest-exit:0", b"init-exit:0"])
+        if result.returncode or not all(item in lines for item in required):
             output = (result.stdout.rsplit(b"stage:", 1)[-1] + result.stderr).lower()
             hints = ("dns", "temporary error", "network unreachable", "bad address", "certificate",
                      "connection refused", "permission denied", "no such package", "no such file",

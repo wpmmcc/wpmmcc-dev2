@@ -2,7 +2,7 @@
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox --install -s
-trap '/bin/busybox poweroff -f' EXIT
+trap 'printf "\ninit-exit:%s\n" "$?"; /bin/busybox poweroff -f' EXIT
 echo stage:mount
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -26,7 +26,9 @@ echo stage:network
 ip link set lo up
 ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
-chroot /guest /bin/sh -eu <<'GUEST'
+# Keep the script off stdin so Compose cannot consume subsequent shell commands.
+cat > /guest/probe.sh <<'GUEST'
+trap 'printf "\nguest-exit:%s\n" "$?"' EXIT
 echo stage:cgroups
 mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
@@ -71,14 +73,21 @@ services:
     read_only: true
     cap_drop: [ALL]
 YAML
-docker compose build
-echo stage:compose-run
-test "$(docker compose run --no-deps --rm -T check)" = aarch64
-echo stage:cleanup
-docker compose down --volumes --rmi local
+docker compose --progress plain build
+printf '\nstage:compose-run\n'
+arch=$(docker compose run --no-deps --rm -T check)
+printf '\nstage:verify-arch\n'
+test "$arch" = aarch64
+printf '\nstage:compose-down\n'
+docker compose --progress plain down --volumes --rmi local
+printf '\nstage:check-containers\n'
 remaining=$(docker ps -aq)
 test -z "$remaining"
+printf '\nstage:daemon-term\n'
 kill -TERM "$daemon"
+printf '\nstage:daemon-wait\n'
 wait "$daemon"
+printf '\nstage:daemon-stopped\n'
 GUEST
-echo @MARKER@
+chroot /guest /bin/sh -eu /probe.sh </dev/null
+printf '\n%s\n' '@MARKER@'
