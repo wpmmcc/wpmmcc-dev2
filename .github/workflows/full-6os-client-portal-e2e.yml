@@ -177,7 +177,11 @@ jobs:
           $env:GO111MODULE = "auto"
           go -C $cliSource build -trimpath -o "$env:GOBIN/docker.exe" ./cmd/docker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
+          $composeSource = Join-Path $env:RUNNER_TEMP "wpmmcc-compose-src"
+          git clone --depth 1 --branch v2.40.3 https://github.com/docker/compose.git $composeSource
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:GO111MODULE = "on"
+          go -C $composeSource build -trimpath -tags "e2e" -ldflags "-w -X github.com/docker/compose/v2/internal.Version=v2.40.3" -o "$env:GOBIN/docker-compose.exe" ./cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $config = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-docker"
           New-Item -ItemType Directory -Force -Path "$config/cli-plugins" | Out-Null
@@ -729,7 +733,11 @@ jobs:
           $env:GO111MODULE = "auto"
           go -C $cliSource build -trimpath -o "$env:GOBIN/docker.exe" ./cmd/docker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
+          $composeSource = Join-Path $env:RUNNER_TEMP "wpmmcc-compose-src"
+          git clone --depth 1 --branch v2.40.3 https://github.com/docker/compose.git $composeSource
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:GO111MODULE = "on"
+          go -C $composeSource build -trimpath -tags "e2e" -ldflags "-w -X github.com/docker/compose/v2/internal.Version=v2.40.3" -o "$env:GOBIN/docker-compose.exe" ./cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $config = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-docker"
           New-Item -ItemType Directory -Force -Path "$config/cli-plugins" | Out-Null
