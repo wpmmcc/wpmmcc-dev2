@@ -755,11 +755,11 @@ jobs:
           MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
         run: python scripts/probe-ci-arm64-qemu.py "$env:MSYS_ROOT" --docker
       - uses: pnpm/action-setup@v4
-        if: inputs.scope == 'windows-arm64-portal'
+        if: inputs.scope == 'windows-arm64-portal' || inputs.scope == 'windows-arm64-delivery'
         with:
           version: 12
       - uses: actions/setup-node@v4
-        if: inputs.scope == 'windows-arm64-portal'
+        if: inputs.scope == 'windows-arm64-portal' || inputs.scope == 'windows-arm64-delivery'
         with:
           node-version: "22"
           cache: pnpm
@@ -767,17 +767,16 @@ jobs:
         if: inputs.scope == 'windows-arm64-portal' || inputs.scope == 'windows-arm64-delivery'
         with:
           targets: aarch64-pc-windows-msvc
-      - name: Build native Windows ARM64 delivery CLI
-        if: inputs.scope == 'windows-arm64-delivery'
-        run: cargo build --locked --target aarch64-pc-windows-msvc -p wpmmcc-app-cli
-      - name: Build native Windows ARM64 Portal client and services
-        if: inputs.scope == 'windows-arm64-portal'
+      - name: Build native Windows ARM64 clients and services
+        if: inputs.scope == 'windows-arm64-portal' || inputs.scope == 'windows-arm64-delivery'
         shell: bash
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm --filter wpmmcc-web-portal build
-          cargo build --locked --target aarch64-pc-windows-msvc -p wpmmcc-app-cli -p wpmmcc-cloud-api
+          pnpm --filter wpmmcc-desktop build
+          cargo build --locked --target aarch64-pc-windows-msvc \
+            -p wpmmcc-app-cli -p wpmmcc-app-mcp -p wpmmcc-cloud-api -p wpmmcc-desktop
       - name: Use Edge for native ARM64 Portal CDP
         if: inputs.scope == 'windows-arm64-portal'
         shell: pwsh

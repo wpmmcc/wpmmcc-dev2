@@ -2986,6 +2986,11 @@ class BeginnerWorkflowE2ERunner:
                 source = path.read_text(encoding="utf-8")
                 mapping = "${APP_PORT:-8080}:8080"
                 assert_true(source.count(mapping) == 1, "Unexpected delivery port declaration")
+                # Under TCG, starting the Python interpreter alone can exceed the probe timeout.
+                emulated = qemu or (sys.platform == "darwin" and os.getenv("RUNNER_ARCH") == "ARM64")
+                if emulated:
+                    source, count = re.subn(r"(?m)^      timeout: [35]s$", "      timeout: 30s", source)
+                    assert_true(count == source.count("    healthcheck:\n") >= 2, "Unexpected health checks")
                 if self.guest_docker or qemu:
                     # Isolated guest builds use preloaded bases and cannot pull from a registry.
                     build_key = "    build:\n"
@@ -3026,9 +3031,19 @@ class BeginnerWorkflowE2ERunner:
                     cwd=str(unpack_dir),
                     capture_output=True,
                     text=True,
-                    timeout=300,
+                    timeout=600 if hosted and emulated else 300,
                 )
                 if up_res.returncode:
+                    if hosted and emulated:
+                        for service in services:
+                            ids = subprocess.check_output([*base_compose, "ps", "-aq", service],
+                                                          cwd=unpack_dir, text=True, timeout=30).split()
+                            for cid in ids:
+                                codes = subprocess.check_output(
+                                    [*docker_cmd, "inspect", "--format",
+                                     "{{range .State.Health.Log}}{{.ExitCode}} {{end}}", cid],
+                                    cwd=unpack_dir, text=True, timeout=30)
+                                log(f"[INFO] {service} health exit codes: {[int(c) for c in codes.split()]}")
                     raise AssertionError(compose_failure("up", up_res))
 
                 if hosted:

@@ -48,16 +48,21 @@ class AlpinePackages(http.server.BaseHTTPRequestHandler):
             self.server.verified = True
             respond(self, b"verified")
             return
-        if self.path == "/native-ready":
+        ready = re.fullmatch(r"/native-ready/([a-zA-Z0-9:_-]+)", self.path)
+        if ready or self.path == "/native-control":
+            if not secrets.compare_digest(self.headers.get("X-CI-Control", ""), self.server.control_key):
+                self.send_error(403)
+                return
+        if ready:
             if self.server.native_action is None or self.server.native_thread is not None:
                 self.send_error(409)
                 return
 
             def run_native():
                 try:
-                    self.server.native_action()
+                    self.server.native_action(ready[1])
                 except Exception as exc:
-                    self.server.native_error = f"{type(exc).__name__}: {exc}"[:500]
+                    self.server.native_error = type(exc).__name__
                 finally:
                     self.server.native_done.set()
 
@@ -113,6 +118,8 @@ def package_source():
         server.fixture_port, server.docker_port, *server.published_ports = free_ports(10)
         server.windows_http = runpy.run_path(str(Path(__file__).with_name("probe-ci-wsl2.py")))["windows_http"]
         server.token = secrets.token_hex(16)
+        server.control_key = secrets.token_hex(32)
+        server.pipe_key = secrets.token_hex(32)
         server.verified = False
         server.served = 0
         server.native_action = None
@@ -155,7 +162,7 @@ def image_disks(work: Path) -> list[str]:
     return devices
 
 
-def native_checks(server, args, mode: str) -> None:
+def native_checks(server, args, mode: str, engine_id: str) -> None:
     name = "wpmmcc-ci-qemu-" + secrets.token_hex(16)
     scripts = Path(__file__).parent
     pipe = subprocess.Popen(
@@ -168,6 +175,8 @@ def native_checks(server, args, mode: str) -> None:
     env["DOCKER_HOST"] = f"npipe:////./pipe/{name}"
     env["WPMMCC_CI_QEMU_PORTS"] = ",".join(map(str, server.published_ports))
     try:
+        pipe.stdin.write((server.pipe_key + "\n").encode("ascii"))
+        pipe.stdin.flush()
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if pipe.poll() is not None:
@@ -176,13 +185,13 @@ def native_checks(server, args, mode: str) -> None:
                                   env=env, capture_output=True, text=True, timeout=15)
             if info.returncode == 0:
                 identity = info.stdout.strip()
-                if not re.fullmatch(r"[A-Za-z0-9:_-]+ linux/aarch64", identity):
+                if identity != f"{engine_id} linux/aarch64":
                     raise RuntimeError("Native Windows Docker did not reach the ARM64 QEMU guest")
                 break
             time.sleep(1)
         else:
             raise RuntimeError("QEMU Docker named pipe unavailable")
-        print(f"[OK] Native Windows Docker reached the same-host ARM64 engine ({identity})", flush=True)
+        print("[OK] Native Windows Docker matched the guest engine ID and architecture", flush=True)
         subprocess.run([sys.executable, str(scripts / "probe-ci-local-docker.py")],
                        env=env, check=True, timeout=60)
         if mode == "portal":
@@ -193,7 +202,7 @@ def native_checks(server, args, mode: str) -> None:
             subprocess.run(command, env=env, check=True, timeout=2400)
         else:
             subprocess.run([sys.executable, str(scripts / "verify-beginner-workflow-e2e.py"),
-                            "--bin-dir", str(args.delivery_bin_dir), "--with-containers", "--json",
+                            "--bin-dir", str(args.delivery_bin_dir), "--with-containers",
                             "--profile", "qemu-" + server.token[:12]], env=env, check=True, timeout=2400)
     finally:
         if pipe.stdin:
@@ -215,17 +224,25 @@ def control_block(server) -> str:
     return f"""
 printf '\\nstage:native-control\\n'
 control=fail
-socat TCP4-LISTEN:2375,bind=10.0.2.15,reuseaddr,fork UNIX-CONNECT:/run/docker.sock &
+engine_id=$(docker info --format '{{{{.ID}}}}')
+cat > /run/pipe-auth <<'AUTH'
+#!/bin/sh
+IFS= read -r -t 10 key || exit 1
+[ "$key" = "{server.pipe_key}" ] || exit 1
+exec socat STDIO UNIX-CONNECT:/run/docker.sock
+AUTH
+chmod 700 /run/pipe-auth
+socat TCP4-LISTEN:2375,bind=10.0.2.15,reuseaddr,fork EXEC:/run/pipe-auth &
 relays=$!
 for port in {ports}; do
     socat TCP4-LISTEN:$port,bind=10.0.2.15,reuseaddr,fork TCP4:127.0.0.1:$port &
     relays="$relays $!"
 done
-if response=$(wget -T 90 -qO- @REPO@/native-ready) && [ "$response" = ready ]; then
+if response=$(wget --header 'X-CI-Control: {server.control_key}' -T 90 -qO- @REPO@/native-ready/$engine_id) && [ "$response" = ready ]; then
     control=wait
     while [ "$control" = wait ]; do
         sleep 2
-        if ! control=$(wget -T 15 -qO- @REPO@/native-control); then control=fail; fi
+        if ! control=$(wget --header 'X-CI-Control: {server.control_key}' -T 15 -qO- @REPO@/native-control); then control=fail; fi
     done
 fi
 for relay in $relays; do
@@ -237,9 +254,10 @@ for relay in $relays; do
     if [ "$rc" != 0 ] && [ "$rc" != 143 ]; then relay_failed=1; fi
 done
 printf '\\nstage:native-cleanup-check\\n'
-test -z "$(docker ps -aq)"
-test -z "$(docker network ls -q --filter type=custom)"
-test -z "$(docker volume ls -q)"
+containers=$(docker ps -aq)
+networks=$(docker network ls -q --filter type=custom)
+volumes=$(docker volume ls -q)
+test -z "$containers$networks$volumes"
 """
 
 
@@ -320,7 +338,7 @@ echo {marker}
                     for port in server.published_ports:
                         network += f",hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:{port}"
                     init = init.replace("@CONTROL@", control_block(server))
-                    server.native_action = lambda: native_checks(server, args, mode)
+                    server.native_action = lambda engine_id: native_checks(server, args, mode, engine_id)
                 else:
                     init = init.replace("@CONTROL@", "")
                 devices[devices.index("user,id=out,ipv6=off")] = network
@@ -345,7 +363,8 @@ echo {marker}
             required.extend([b"stage:daemon-stopped", b"guest-exit:0", b"init-exit:0"])
         if mode in ("portal", "delivery"):
             required.append(b"stage:native-cleanup-check")
-        if result.returncode or not all(item in lines for item in required) or server.native_error:
+        native_error = server.native_error if docker else None
+        if result.returncode or not all(item in lines for item in required) or native_error:
             output = (result.stdout.rsplit(b"stage:", 1)[-1] + result.stderr).lower()
             hints = ("dns", "temporary error", "network unreachable", "bad address", "certificate",
                      "connection refused", "permission denied", "no such package", "no such file",
@@ -353,16 +372,10 @@ echo {marker}
                      "operation not permitted", "failed to start daemon", "failed to mount", "timeout",
                      "read-only file system", "not supported", "unable to lock", "cannot connect")
             print("Guest diagnostics:", [hint for hint in hints if hint.encode() in output])
-            details = [line.decode("utf-8", errors="replace")[:300] for line in result.stdout.splitlines()
-                       if any(hint in line.lower() for hint in (b"no space", b"error response", b"failed",
-                              b"filesystem", b"tmpfs", b"/dev/", b"available", b"capacity"))]
-            for line in details[-24:]:
-                print("Guest failure detail:", line)
-            raw_lines = [re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]", b"", line).decode("utf-8", errors="replace").strip()
-                         for line in result.stdout.splitlines()]
-            for line in [line for line in raw_lines if line][-50:]:
-                print("Guest output:", line[:400])
-            detail = f"; native={server.native_error}" if server.native_error else ""
+            for line in lines:
+                if re.fullmatch(rb"tmpfs\s+[\d.KMGT\s]+%\s+/", line):
+                    print("Guest storage:", line.decode("ascii"))
+            detail = f"; native={native_error}" if native_error else ""
             raise RuntimeError(f"ARM64 guest probe incomplete: exit={result.returncode}, "
                                f"kernel_started={b'Linux version' in result.stdout}, "
                                f"init_started={b'Run /ci-init' in result.stdout}{detail}")
