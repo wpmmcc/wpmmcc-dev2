@@ -75,7 +75,7 @@ echo {marker}
         result = subprocess.run(
             [qemu, "-machine", "virt,accel=tcg", "-cpu", "max", "-m", "3072" if docker else "1024",
              "-nodefaults", "-display", "none", "-serial", "stdio", "-monitor", "none",
-             *devices, "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
+             *devices, "-rtc", "base=utc", "-no-reboot", "-kernel", "kernel", "-initrd", "initrd",
              "-append", "console=ttyAMA0 rdinit=/ci-init panic=1"],
             cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=900 if docker else 240,
         )
@@ -83,7 +83,14 @@ echo {marker}
             if line.startswith(b"stage:") and line[6:].replace(b"-", b"").isalpha() and len(line) < 48:
                 print(line.decode("ascii"))
         if result.returncode or marker.encode() not in result.stdout.splitlines():
-            raise RuntimeError(f"ARM64 guest boot not confirmed: exit={result.returncode}, "
+            output = (result.stdout + result.stderr).lower()
+            hints = ("dns", "temporary error", "network unreachable", "bad address", "certificate",
+                     "connection refused", "permission denied", "no such package", "no such file",
+                     "unable to select packages", "untrusted signature", "no space left", "not found",
+                     "operation not permitted", "failed to start daemon", "failed to mount", "timeout",
+                     "read-only file system", "not supported", "unable to lock", "cannot connect")
+            print("Guest diagnostics:", [hint for hint in hints if hint.encode() in output])
+            raise RuntimeError(f"ARM64 guest probe incomplete: exit={result.returncode}, "
                                f"kernel_started={b'Linux version' in result.stdout}, "
                                f"init_started={b'Run /ci-init' in result.stdout}")
         if docker:

@@ -35,14 +35,23 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t cgroup2 none /sys/fs/cgroup
 echo stage:signed-packages
-apk add --no-cache docker-engine docker-cli docker-cli-compose docker-cli-buildx
+cat > /etc/apk/repositories <<'REPOS'
+https://dl-cdn.alpinelinux.org/alpine/v3.23/main
+https://dl-cdn.alpinelinux.org/alpine/v3.23/community
+REPOS
+apk update
+echo stage:package-install
+apk add docker-engine docker-cli docker-cli-compose docker-cli-buildx
 echo stage:engine
 dockerd --host unix:///run/docker.sock --storage-driver=vfs --bridge=none \
     --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false >/tmp/daemon.log 2>&1 &
 daemon=$!
 export DOCKER_HOST=unix:///run/docker.sock
 for n in $(seq 1 90); do
-    kill -0 "$daemon"
+    if ! kill -0 "$daemon"; then
+        cat /tmp/daemon.log
+        exit 1
+    fi
     if [ -S /run/docker.sock ] && docker info >/dev/null 2>&1; then break; fi
     sleep 1
 done
@@ -69,7 +78,8 @@ echo stage:compose-run
 test "$(docker compose run --no-deps --rm -T check)" = aarch64
 echo stage:cleanup
 docker compose down --volumes --rmi local
-test -z "$(docker ps -aq)"
+remaining=$(docker ps -aq)
+test -z "$remaining"
 kill -TERM "$daemon"
 wait "$daemon"
 GUEST
