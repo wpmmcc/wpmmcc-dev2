@@ -1033,6 +1033,31 @@ class PortalBrowserE2E:
         if not host.startswith(("unix://", "npipe://")):
             raise RuntimeError("Portal L-C fixture requires a local Docker engine")
         env["DOCKER_HOST"] = host
+        if os.environ.get("GITHUB_ACTIONS") == "true" and sys.platform in ("win32", "darwin"):
+            # The isolated HOME hides per-user Docker plugins. Expose only the runner's
+            # selected Compose executable, never its config.json or registry credentials.
+            for key in ("ProgramFiles", "ProgramData", "COMSPEC"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            config = home / ".docker"
+            plugins = config / "cli-plugins"
+            plugins.mkdir(parents=True)
+            env["DOCKER_CONFIG"] = str(config)
+            version_cmd = ["docker", "compose", "version", "--short"]
+            outer = subprocess.check_output(version_cmd, text=True, timeout=20).strip()
+            initial = subprocess.run(version_cmd, env=env, capture_output=True, text=True, timeout=20)
+            if initial.returncode or initial.stdout.strip() != outer:
+                query = '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}'
+                selected = Path(subprocess.check_output(
+                    ["docker", "--host", host, "info", "--format", query], text=True, timeout=20,
+                ).strip())
+                if not selected.is_absolute() or not selected.is_file():
+                    raise RuntimeError("Runner Compose executable not found")
+                shutil.copy2(selected, plugins / f"docker-compose{ext}")
+            actual = subprocess.check_output(version_cmd, env=env, text=True, timeout=20).strip()
+            if not outer or actual != outer:
+                raise RuntimeError("Isolated Owner Compose version mismatch")
+            log("[PASS] Isolated Owner environment resolves the runner's Compose plugin")
         # Rust dirs::home_dir uses the Windows known folder, not the child's USERPROFILE.
         profile_name = "portal-" + secrets.token_hex(8)
         profile_root = Path.home() if os.name == "nt" else home
