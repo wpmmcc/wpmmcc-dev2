@@ -2991,6 +2991,11 @@ class BeginnerWorkflowE2ERunner:
                 if emulated:
                     source, count = re.subn(r"(?m)^      timeout: [35]s$", "      timeout: 30s", source)
                     assert_true(count == source.count("    healthcheck:\n") >= 2, "Unexpected health checks")
+                if qemu and bundle_label == "official-monorepo-fullstack":
+                    # First-volume initdb under TCG can outlast the steady-state retry window.
+                    pg_check = '      test: ["CMD-SHELL", "pg_isready '
+                    assert_true(source.count(pg_check) == 1, "Expected one PostgreSQL readiness probe")
+                    source = source.replace(pg_check, "      start_period: 180s\n" + pg_check)
                 if self.guest_docker or qemu:
                     # Isolated guest builds use preloaded bases and cannot pull from a registry.
                     build_key = "    build:\n"
@@ -3049,7 +3054,8 @@ class BeginnerWorkflowE2ERunner:
                                         output = probe["Output"].lower()
                                         hints = ("timeout", "timed out", "deadline exceeded", "exec failed",
                                                  "permission denied", "not found", "connection refused",
-                                                 "traceback", "no such file", "resource temporarily unavailable")
+                                                 "traceback", "no such file", "resource temporarily unavailable",
+                                                 "no response", "rejecting connections")
                                         tags = [hint for hint in hints if hint in output]
                                         log(f"[INFO] {service} probe exit={probe['ExitCode']} hints={tags}")
                             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
@@ -3084,6 +3090,14 @@ class BeginnerWorkflowE2ERunner:
                     root_ok and health_ok,
                     f"D-CONTAINER[{bundle_label}] exported delivery bundle did not serve HTML `/` + JSON `/health` within {int(wait_secs)}s: {last_diag}",
                 )
+                if qemu and bundle_label == "official-monorepo-fullstack":
+                    pg_id = subprocess.check_output([*base_compose, "ps", "-q", "postgres"],
+                                                    cwd=unpack_dir, text=True, timeout=30).strip()
+                    pg_health = subprocess.check_output(
+                        [*docker_cmd, "inspect", "--format", "{{.State.Health.Status}}", pg_id],
+                        cwd=unpack_dir, text=True, timeout=30)
+                    assert_true(pg_health.strip() == "healthy", "PostgreSQL unhealthy after delivery HTTP checks")
+                    log("[PASS] PostgreSQL healthy after delivery HTTP checks")
                 return live_port
             finally:
                 subprocess.run(
