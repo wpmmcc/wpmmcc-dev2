@@ -3158,6 +3158,14 @@ class PortalBrowserE2E:
             cdp.set_select_value('select[aria-label="模板一级分类筛选"]', "all")
             cdp.set_select_value('select[aria-label="模板二级子类筛选"]', "all")
             self.pass_check(f"Chrome Web Portal verified Desktop-published `{desktop_pub_slug}` under data-bi/bi filter")
+        # Cached catalog rows can render before the preceding refresh finishes.
+        # Installing the fetch gate too early could hold that refresh instead of the next one.
+        cdp.wait_for(
+            """Array.from(document.querySelectorAll("header button")).some(
+                btn => (btn.innerText || "").trim() === "刷新状态" && !btn.disabled
+            )""",
+            desc="previous portal refresh completed before the logout race",
+        )
         # Hold an inbox request and an authenticated catalog response until logout.
         cdp.eval_js("""(() => {
           const original = window.fetch;
