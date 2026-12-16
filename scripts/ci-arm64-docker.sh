@@ -17,7 +17,7 @@ for n in $(seq 1 30); do
 done
 echo stage:rootfs
 mkdir /guest
-mount -t tmpfs -o size=2G tmpfs /guest
+mount -t tmpfs -o size=3G tmpfs /guest
 tar -xzf /root.tar.gz -C /guest
 mkdir -p /guest/modules /guest/run /guest/sys /guest/dev /guest/proc
 # virtio-mmio enumeration order depends on kernel device discovery.
