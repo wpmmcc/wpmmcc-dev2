@@ -169,7 +169,10 @@ jobs:
           $env:GOBIN = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-tools"
           go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go install github.com/docker/cli/cmd/docker@v28.5.1
+          $cliSource = Join-Path $env:RUNNER_TEMP "wpmmcc-docker-cli-src"
+          git clone --depth 1 --branch v28.5.1 https://github.com/docker/cli.git $cliSource
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go -C $cliSource build -trimpath -o "$env:GOBIN/docker.exe" ./cmd/docker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -715,7 +718,10 @@ jobs:
           $env:GOBIN = Join-Path $env:RUNNER_TEMP "wpmmcc-arm-tools"
           go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go install github.com/docker/cli/cmd/docker@v28.5.1
+          $cliSource = Join-Path $env:RUNNER_TEMP "wpmmcc-docker-cli-src"
+          git clone --depth 1 --branch v28.5.1 https://github.com/docker/cli.git $cliSource
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go -C $cliSource build -trimpath -o "$env:GOBIN/docker.exe" ./cmd/docker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go install github.com/docker/compose/v2/cmd/docker-compose@v2.40.3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

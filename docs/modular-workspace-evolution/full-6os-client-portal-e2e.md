@@ -30,7 +30,7 @@
 
 Portal 与原生窗口都是六平台硬门禁。缺浏览器、缺 `ui-e2e` 二进制、缺证据、进程超时或断言失败都不能算通过。失败时检查对应 job 的日志和 `6os-client-portal-<platform>` 报告。
 
-`scope=all` 要求同一次运行的六个原生 runner 在同一提交上各自生成 Portal L-C 证据，且 Beginner 零跳过、`D-CONTAINER` 通过。Linux 使用本机 Docker，两台 Mac 使用同机 Colima（Intel VZ、ARM64 QEMU），Windows x64 使用临时 WSL2 引擎和当前用户专用管道。Windows ARM64 的 QEMU 仍为专项预检，完整矩阵缺引擎时必须失败，不能借用其他 runner 的证据。
+`scope=all` 要求同一次运行的六个原生 runner 在同一提交上各自生成 Portal L-C 证据，且 Beginner 零跳过、`D-CONTAINER` 通过。Linux 使用本机 Docker，两台 Mac 使用同机 Colima（Intel VZ、ARM64 QEMU），Windows x64 使用临时 WSL2 引擎和当前用户专用管道。Windows ARM64 使用临时 QEMU，同机公开 ARM64 镜像只读预载；原生客户端通过当前用户专用命名管道访问引擎，容器端口只经 Windows IPv4 回环转发。测试后检查项目资源、中继、引擎和虚拟机关闭，不能借用其他 runner 的证据。
 
 两个交付包 `official-web-vite-api`、`official-monorepo-fullstack` 都要真实构建并启动。仅修改临时解包副本：将端口限制到 IPv4 回环，WSL2 的构建网络设为 `none`。检查解析后的配置、实际绑定、宿主机 `/` 页面标记和 `/health` JSON，停止后检查项目容器、网络和卷无残留。各专项结果不能跨提交拼接验收。
 
@@ -50,7 +50,7 @@ gh workflow run full-6os-client-portal-e2e.yml --repo wpmmcc/wpmmcc-dev2 \
   --ref ci/full-six-platform-no-skip -f scope=windows-fit-skills
 ```
 
-`windows-portal` 使用其他 runner 的签名证据，仅供诊断。`windows-x64-portal` 和 `windows-x64-delivery` 分别验证同机 Portal 和真实交付。`windows-arm64-docker` 验证同架构 QEMU 内的 Compose 构建、架构、Windows 回环 HTTP 和清理，不等于真实项目交付。
+`windows-portal` 使用其他 runner 的签名证据，仅供诊断。`windows-x64-portal` 和 `windows-x64-delivery` 分别验证同机 Portal 和真实交付。`windows-arm64-docker` 验证同架构 QEMU 内的公开镜像加载、Compose 构建、架构、Windows 回环 HTTP 和清理，不等于真实项目交付；`windows-arm64-portal`、`windows-arm64-delivery` 分别复验原生 Portal 和两个真实项目。
 
 `windows-native-ui` 专项使用仅在此专项构建中开启的 Owner 阶段诊断。报告保留最近 64 条允许的环境动作、阶段和耗时，不收集路径、参数、凭据或操作 ID；不调整排空时限或 L3 确认。
 

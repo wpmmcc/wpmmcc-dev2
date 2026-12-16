@@ -37,7 +37,7 @@ ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 # Keep the script off stdin so Compose cannot consume subsequent shell commands.
 cat > /guest/probe.sh <<'GUEST'
-trap 'printf "\nguest-exit:%s\n" "$?"' EXIT
+trap 'rc=$?; printf "\nguest-exit:%s\n" "$rc"; if [ "$rc" != 0 ]; then df -h /; fi' EXIT
 echo stage:cgroups
 mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
@@ -74,6 +74,11 @@ docker compose version
 echo stage:load-images
 index=0
 for image in nginx:1.27-alpine python:3.12-slim postgres:16-alpine; do
+    case "$image" in
+        nginx:*) printf '\nstage:load-nginx\n' ;;
+        python:*) printf '\nstage:load-python\n' ;;
+        postgres:*) printf '\nstage:load-postgres\n' ;;
+    esac
     docker load < "/image$index"
     platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
     test "$platform" = linux/arm64
@@ -138,12 +143,14 @@ test -z "$remaining"
 networks=$(docker network ls -q --filter label=com.docker.compose.project=fixture)
 test -z "$networks"
 control=stop
+relay_failed=0
 @CONTROL@
 printf '\nstage:daemon-term\n'
 kill -TERM "$daemon"
 printf '\nstage:daemon-wait\n'
 wait "$daemon"
 printf '\nstage:daemon-stopped\n'
+test "$relay_failed" = 0
 test "$control" = stop
 GUEST
 chroot /guest /bin/sh -eu /probe.sh </dev/null

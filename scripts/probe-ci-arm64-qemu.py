@@ -228,8 +228,14 @@ if response=$(wget -T 90 -qO- @REPO@/native-ready) && [ "$response" = ready ]; t
         if ! control=$(wget -T 15 -qO- @REPO@/native-control); then control=fail; fi
     done
 fi
-for relay in $relays; do kill -TERM "$relay" || true; done
-for relay in $relays; do wait "$relay" || true; done
+for relay in $relays; do
+    if ! kill -TERM "$relay"; then relay_failed=1; fi
+done
+for relay in $relays; do
+    rc=0
+    wait "$relay" || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" != 143 ]; then relay_failed=1; fi
+done
 printf '\\nstage:native-cleanup-check\\n'
 test -z "$(docker ps -aq)"
 test -z "$(docker network ls -q --filter type=custom)"
@@ -347,6 +353,11 @@ echo {marker}
                      "operation not permitted", "failed to start daemon", "failed to mount", "timeout",
                      "read-only file system", "not supported", "unable to lock", "cannot connect")
             print("Guest diagnostics:", [hint for hint in hints if hint.encode() in output])
+            details = [line.decode("utf-8", errors="replace")[:300] for line in result.stdout.splitlines()
+                       if any(hint in line.lower() for hint in (b"no space", b"error response", b"failed",
+                              b"filesystem", b"tmpfs", b"/dev/", b"available", b"capacity"))]
+            for line in details[-24:]:
+                print("Guest failure detail:", line)
             detail = f"; native={server.native_error}" if server.native_error else ""
             raise RuntimeError(f"ARM64 guest probe incomplete: exit={result.returncode}, "
                                f"kernel_started={b'Linux version' in result.stdout}, "
