@@ -497,11 +497,13 @@ class BeginnerWorkflowE2ERunner:
         profile: str,
         container_mode: str,
         keep_temp: bool,
+        guest_docker=None,
     ) -> None:
         self.bin_dir = bin_dir
         self.profile = profile
         self.container_mode = container_mode  # "auto" | "force" | "skip"
         self.keep_temp = keep_temp
+        self.guest_docker = guest_docker
 
         self.cli_bin = bin_dir / bin_name("wpmmcc-dev")
         self.mcp_bin = bin_dir / bin_name("wpmmcc-dev-mcp")
@@ -579,6 +581,8 @@ class BeginnerWorkflowE2ERunner:
         )
 
     def detect_container_engine(self) -> tuple[str, list[str]] | None:
+        if self.guest_docker:
+            return "docker", [*self.guest_docker(self.tmp_root), "compose"]
         for eng in ("docker", "podman"):
             exe = shutil.which(eng)
             if not exe:
@@ -2951,9 +2955,14 @@ class BeginnerWorkflowE2ERunner:
             compose_file = str(unpack_dir / "deploy" / "docker-compose.prod.yml")
             env_file = str(unpack_dir / ".env")
             proj_slug_arg = f"beg-e2e-{unpack_name}-{live_port}"
-            base_compose = [*compose_cmd, "-p", proj_slug_arg, "--env-file", env_file, "-f", compose_file]
+            docker_cmd = compose_cmd[:-1]
+            if self.guest_docker:
+                docker_cmd = self.guest_docker(unpack_dir)
+                env_file = ".env"
+            config_arg = "deploy/docker-compose.prod.yml" if self.guest_docker else compose_file
+            base_compose = [*docker_cmd, "compose", "-p", proj_slug_arg, "--env-file", env_file, "-f", config_arg]
             hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-            if hosted:
+            if hosted or self.guest_docker:
                 # Narrow only the disposable copy; leave the exported archive unchanged.
                 path = Path(compose_file)
                 source = path.read_text(encoding="utf-8")
@@ -2968,9 +2977,9 @@ class BeginnerWorkflowE2ERunner:
                 assert_true(ports == [("web", "127.0.0.1", live_port, 8080, "tcp")], "Unsafe Compose ports")
 
             try:
-                separate_build = hosted and sys.platform == "darwin"
+                separate_build = (hosted and sys.platform == "darwin") or self.guest_docker is not None
                 if separate_build:
-                    log(f"[INFO] {bundle_label}: building delivery images on macOS runner")
+                    log(f"[INFO] {bundle_label}: building delivery images on this runner")
                     subprocess.run([*base_compose, "build"], cwd=unpack_dir, capture_output=True,
                                    check=True, timeout=900)
                     log(f"[INFO] {bundle_label}: starting built services")
@@ -3028,7 +3037,7 @@ class BeginnerWorkflowE2ERunner:
                 if hosted:
                     for resource in ("container", "network", "volume"):
                         remaining = subprocess.check_output(
-                            [compose_cmd[0], resource, "ls", "-q", *(["-a"] if resource == "container" else []),
+                            [*docker_cmd, resource, "ls", "-q", *(["-a"] if resource == "container" else []),
                              "--filter", f"label=com.docker.compose.project={proj_slug_arg}"],
                             cwd=unpack_dir, timeout=30,
                         )
@@ -4445,7 +4454,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, guest_docker=None) -> int:
     args = parse_args(argv)
     bin_dir = auto_discover_bin_dir(args.bin_dir)
     container_mode = "force" if args.with_containers else ("skip" if args.no_containers else "auto")
@@ -4455,6 +4464,7 @@ def main(argv: list[str] | None = None) -> int:
         profile=args.profile,
         container_mode=container_mode,
         keep_temp=args.keep_temp,
+        guest_docker=guest_docker,
     )
     try:
         summary = runner.run_all()

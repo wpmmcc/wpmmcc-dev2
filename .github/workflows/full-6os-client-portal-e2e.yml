@@ -23,6 +23,7 @@ on:
           - docker-capabilities
           - windows-wsl2
           - windows-x64-docker
+          - windows-x64-delivery
           - darwin-x64-docker
           - darwin-arm64-docker
           - linux-install
@@ -357,6 +358,9 @@ jobs:
       - name: Beginner workflow on packed CLI
         if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         run: |
+          if [[ "${{ matrix.platform }}" == win-x64 ]]; then
+            exec python scripts/probe-ci-wsl2.py x86_64 --docker --delivery-bin-dir "${{ steps.bins.outputs.dir }}"
+          fi
           python scripts/verify-beginner-workflow-e2e.py \
             --bin-dir ${{ steps.bins.outputs.dir }} \
             --with-containers \
@@ -637,10 +641,14 @@ jobs:
           python scripts/probe-ci-wsl2.py aarch64
 
   windows-x64-docker:
-    name: win-x64 WSL2 Docker readiness
-    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-x64-docker'
+    name: win-x64 ${{ inputs.scope }}
+    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'windows-x64-docker' || inputs.scope == 'windows-x64-delivery')
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      WPMMCC_SECRET_BACKEND: file
     permissions:
       contents: read
     steps:
@@ -653,7 +661,33 @@ jobs:
       - name: Verify probe failure and cleanup paths
         run: python scripts/test-probe-ci-wsl2.py
       - name: Build and serve a disposable Compose fixture to Windows
+        if: inputs.scope == 'windows-x64-docker'
         run: python scripts/probe-ci-wsl2.py x86_64 --docker
+      - uses: pnpm/action-setup@v4
+        if: inputs.scope == 'windows-x64-delivery'
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        if: inputs.scope == 'windows-x64-delivery'
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.scope == 'windows-x64-delivery'
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build native Windows client and services
+        if: inputs.scope == 'windows-x64-delivery'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter wpmmcc-desktop build
+          cargo build --locked --target x86_64-pc-windows-msvc \
+            -p wpmmcc-app-cli -p wpmmcc-app-mcp -p wpmmcc-cloud-api -p wpmmcc-desktop
+      - name: Verify Windows export and HTTP with same-job WSL2 Compose
+        if: inputs.scope == 'windows-x64-delivery'
+        run: python scripts/probe-ci-wsl2.py x86_64 --docker --delivery-bin-dir target/x86_64-pc-windows-msvc/debug
 
   darwin-arm64-docker:
     name: darwin-arm64 same-host Docker readiness

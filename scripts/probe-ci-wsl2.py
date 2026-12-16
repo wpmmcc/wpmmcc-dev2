@@ -8,6 +8,7 @@ import os
 import pathlib
 import platform
 import re
+import runpy
 import shutil
 import socket
 import subprocess
@@ -168,7 +169,7 @@ def windows_http(port: int, token: str) -> None:
     raise Blocked("Windows loopback HTTP: did not receive the exact fixture response")
 
 
-def docker_probe(wsl: str, name: str) -> None:
+def docker_probe(wsl: str, name: str, delivery: pathlib.Path | None = None) -> None:
     token = uuid.uuid4().hex
     project = f"wpmmcc-{token}"
     scope = ("--distribution", name, "--user", "root", "--cd", "/", "--exec", "/usr/bin/env", "-i",
@@ -178,8 +179,10 @@ def docker_probe(wsl: str, name: str) -> None:
     def guest(stage: str, *args: str, **options) -> str:
         return command(wsl, stage, *scope, *args, **options)
 
+    client = ("/usr/bin/docker", "--config", f"{DOCKER_DIR}/client", "--host", host)
+
     def docker(stage: str, *args: str, **options) -> str:
-        return guest(stage, "/usr/bin/docker", "--config", f"{DOCKER_DIR}/client", "--host", host, *args, **options)
+        return guest(stage, *client, *args, **options)
 
     def compose(stage: str, *args: str, **options) -> str:
         return docker(stage, "compose", "--project-name", project, "--file",
@@ -261,6 +264,17 @@ def docker_probe(wsl: str, name: str) -> None:
         windows_http(port, token)
         print("[OK] Compose fixture responded on Windows IPv4 loopback", flush=True)
         verified = True
+        if delivery is not None:
+            def delivery_command(directory: pathlib.Path) -> list[str]:
+                # wsl.exe translates an absolute Windows --cd path before exec.
+                return [wsl, "--distribution", name, "--user", "root", "--cd", str(directory.resolve()),
+                        "--exec", "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                        f"HOME={DOCKER_DIR}/home", *client]
+
+            beginner = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-beginner-workflow-e2e.py")))
+            if beginner["main"](["--bin-dir", str(delivery), "--profile", f"wsl-{token[:12]}",
+                                 "--with-containers"], guest_docker=delivery_command):
+                raise Blocked("Windows Beginner delivery failed")
     finally:
         try:
             if touched_project:
@@ -294,7 +308,8 @@ def docker_probe(wsl: str, name: str) -> None:
                 raise Blocked("stop scoped Docker Engine: daemon exited before orderly shutdown")
 
 
-def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False) -> str:
+def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False,
+          delivery: pathlib.Path | None = None) -> str:
     if docker and arch != "x86_64":
         raise Blocked("Docker pilot supports only x86_64 Windows runners")
     archive = download_rootfs(arch, directory)
@@ -310,7 +325,7 @@ def probe(wsl: str, arch: str, directory: pathlib.Path, *, docker: bool = False)
         if machine != arch or not KERNEL_RELEASE.fullmatch(kernel):
             raise Blocked("booted guest did not report the matching architecture and a WSL2 kernel")
         if docker:
-            docker_probe(wsl, name)
+            docker_probe(wsl, name, delivery)
         return kernel
     finally:
         try:
@@ -326,8 +341,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("architecture", choices=ROOTFS_SHA256)
     parser.add_argument("--docker", action="store_true", help="also verify Docker, Compose, and Windows loopback (x86_64 only)")
+    parser.add_argument("--delivery-bin-dir", type=pathlib.Path, help="run native Windows Beginner in the verified guest lifetime")
     args = parser.parse_args()
     expected = args.architecture
+    if args.delivery_bin_dir and not args.docker:
+        parser.error("--delivery-bin-dir requires --docker")
     if args.docker and expected != "x86_64":
         parser.error("--docker requires x86_64")
     actual = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
@@ -337,7 +355,7 @@ def main() -> int:
         return 1
     try:
         with tempfile.TemporaryDirectory(prefix="wpmmcc-ci-wsl2-") as path:
-            release = probe(wsl, expected, pathlib.Path(path), docker=args.docker)
+            release = probe(wsl, expected, pathlib.Path(path), docker=args.docker, delivery=args.delivery_bin_dir)
     except Blocked as error:
         print(f"[BLOCKED] {error}")
         return 1
