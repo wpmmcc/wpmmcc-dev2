@@ -2968,8 +2968,14 @@ class BeginnerWorkflowE2ERunner:
                 assert_true(ports == [("web", "127.0.0.1", live_port, 8080, "tcp")], "Unsafe Compose ports")
 
             try:
+                separate_build = hosted and sys.platform == "darwin"
+                if separate_build:
+                    log(f"[INFO] {bundle_label}: building delivery images on macOS runner")
+                    subprocess.run([*base_compose, "build"], cwd=unpack_dir, capture_output=True,
+                                   check=True, timeout=900)
+                    log(f"[INFO] {bundle_label}: starting built services")
                 up_res = subprocess.run(
-                    [*base_compose, "up", "-d", "--build"],
+                    [*base_compose, "up", "-d", "--no-build" if separate_build else "--build"],
                     cwd=str(unpack_dir),
                     capture_output=True,
                     text=True,
@@ -2977,7 +2983,7 @@ class BeginnerWorkflowE2ERunner:
                 )
                 assert_true(
                     up_res.returncode == 0,
-                    f"D-CONTAINER[{bundle_label}] `{eng_name} compose up -d --build` failed (rc={up_res.returncode}):\nSTDOUT:\n{up_res.stdout}\nSTDERR:\n{up_res.stderr}",
+                    f"D-CONTAINER[{bundle_label}] `{eng_name} compose up` failed (rc={up_res.returncode})",
                 )
 
                 if hosted:
@@ -3046,7 +3052,7 @@ class BeginnerWorkflowE2ERunner:
         )
         self.mark_pass(
             "D-CONTAINER",
-            f"Live `{eng_name} compose up -d --build` verified BOTH non-root official-web-vite-api (:{vite_live_port}) & 3-service official-monorepo-fullstack (:{mono_live_port}) serving HTTP 200 `/` & `/health`",
+            f"Live `{eng_name} compose` build and startup verified BOTH non-root official-web-vite-api (:{vite_live_port}) & 3-service official-monorepo-fullstack (:{mono_live_port}) serving HTTP 200 `/` & `/health`",
         )
 
     # ------------------------------------------------------------------

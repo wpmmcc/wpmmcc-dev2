@@ -24,6 +24,9 @@ on:
           - windows-wsl2
           - windows-x64-docker
           - darwin-x64-docker
+          - darwin-arm64-docker
+          - linux-install
+          - windows-arm64-wsl2
   schedule:
     - cron: "30 4 * * *"
 
@@ -95,12 +98,14 @@ jobs:
             target: aarch64-apple-darwin
             tauri_args: --target aarch64-apple-darwin --bundles app,dmg
             platform: darwin-arm64
-          - name: linux-x64
+          - &linux-x64
+            name: linux-x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             tauri_args: --target x86_64-unknown-linux-gnu
             platform: linux-x64
-          - name: linux-arm64
+          - &linux-arm64
+            name: linux-arm64
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             tauri_args: --target aarch64-unknown-linux-gnu
@@ -112,14 +117,14 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
+    env: &client-env
       PYTHONUTF8: "1"
       CARGO_TERM_COLOR: always
       WPMMCC_SECRET_BACKEND: file
       PYTHONUNBUFFERED: "1"
       HOMEBREW_NO_AUTO_UPDATE: "1"
 
-    steps:
+    steps: &client-steps
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -287,27 +292,39 @@ jobs:
         if: ${{ !cancelled() && steps.bins.outcome == 'success' }}
         run: python scripts/verify-6platform-runner.py --bin-dir ${{ steps.bins.outputs.dir }}
 
-      - name: Install Intel Docker and VM tools
+      - name: Precompile recovery and demo tests before starting the Intel VM
         if: ${{ !cancelled() && matrix.platform == 'darwin-x64' && steps.bins.outcome == 'success' }}
-        id: intel-tools
-        run: &intel-tools |
+        run: cargo test --locked --target x86_64-apple-darwin -p wpmmcc-core-bus --lib --no-run
+
+      - name: Install macOS Docker and VM tools
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.bins.outcome == 'success' }}
+        id: mac-tools
+        run: &mac-tools |
           set -euo pipefail
-          test "$(uname -m)" = x86_64
-          test "$(sysctl -n kern.hv_support)" = 1
+          if [[ "$(uname -m)" == arm64 ]]; then
+            brew install qemu
+          else
+            test "$(uname -m)" = x86_64
+            test "$(sysctl -n kern.hv_support)" = 1
+          fi
           brew install colima docker docker-compose
-      - name: Start Intel runner Docker engine
-        if: ${{ !cancelled() && steps.intel-tools.outcome == 'success' }}
-        env: &intel-env
+      - name: Start macOS runner Docker engine
+        if: ${{ !cancelled() && steps.mac-tools.outcome == 'success' }}
+        env: &mac-env
           COLIMA_HOME: ${{ runner.temp }}/wpmmcc-colima
           DOCKER_CONFIG: ${{ runner.temp }}/wpmmcc-docker-cli
-        run: &intel-start |
+        run: &mac-start |
           set -euo pipefail
           unset COLIMA_PROFILE LIMA_HOME DOCKER_CONTEXT DOCKER_HOST
           # Colima falls back to ~/.colima if its configured home does not exist.
           mkdir -m 700 "$COLIMA_HOME"
           mkdir -p "$DOCKER_CONFIG/cli-plugins" "$RUNNER_TEMP/wpmmcc-docker-work"
           ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
-          colima start --runtime docker --vm-type vz --arch x86_64 --cpus 2 --memory 4 \
+          VM=(--vm-type vz --arch x86_64)
+          if [[ "$(uname -m)" == arm64 ]]; then
+            VM=(--vm-type qemu --arch aarch64 --mount-type sshfs)
+          fi
+          colima start --runtime docker "${VM[@]}" --cpus 2 --memory 4 \
             --disk 20 --binfmt=false --activate=false --ssh-config=false --template=false \
             --mount "$RUNNER_TEMP/wpmmcc-docker-work:w"
           test -S "$COLIMA_HOME/default/docker.sock"
@@ -345,10 +362,10 @@ jobs:
             --with-containers \
             --profile "6os-beginner-${{ matrix.platform }}"
 
-      - name: Stop Intel runner Docker engine
-        if: always() && matrix.platform == 'darwin-x64'
-        env: *intel-env
-        run: &intel-stop |
+      - name: Stop macOS runner Docker engine
+        if: always() && runner.os == 'macOS'
+        env: *mac-env
+        run: &mac-stop |
           unset COLIMA_PROFILE LIMA_HOME DOCKER_CONTEXT DOCKER_HOST
           if [[ -f "$COLIMA_HOME/_lima/colima/lima.yaml" ]]; then
             colima stop
@@ -366,6 +383,25 @@ jobs:
             target/${{ matrix.target }}/release/bundle/
           if-no-files-found: warn
           retention-days: 14
+
+  linux-install:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'linux-install'
+    name: ${{ matrix.name }} DEB and full client recheck
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - *linux-x64
+          - *linux-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env: *client-env
+    steps: *client-steps
 
   windows-recheck:
     name: ${{ matrix.name }} ${{ inputs.scope }} recheck
@@ -578,6 +614,28 @@ jobs:
       - name: Boot and unregister a disposable same-architecture Linux instance
         run: python scripts/probe-ci-wsl2.py ${{ matrix.arch }}
 
+  windows-arm64-wsl2:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-arm64-wsl2'
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check hosted ARM64 virtualization and WSL status
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Architecture, VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions
+          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object FeatureName, State
+          wsl.exe --status *> $null
+          Write-Host "wsl --status exit: $LASTEXITCODE"
+          python scripts/probe-ci-wsl2.py aarch64
+
   windows-x64-docker:
     name: win-x64 WSL2 Docker readiness
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'windows-x64-docker'
@@ -597,11 +655,37 @@ jobs:
       - name: Build and serve a disposable Compose fixture to Windows
         run: python scripts/probe-ci-wsl2.py x86_64 --docker
 
+  darwin-arm64-docker:
+    name: darwin-arm64 same-host Docker readiness
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'darwin-arm64-docker'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ARM64 VM tools
+        run: *mac-tools
+      - name: Verify ARM64 Linux Docker and Compose
+        env: *mac-env
+        run: *mac-start
+      - name: Stop the disposable engine
+        if: always()
+        env: *mac-env
+        run: *mac-stop
+
   darwin-x64-docker:
     name: darwin-x64 local Docker delivery recheck
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'darwin-x64-docker'
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     defaults:
@@ -620,10 +704,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install local Docker and VM tools
-        run: *intel-tools
+        run: *mac-tools
       - name: Start and verify the isolated Linux Docker engine
-        env: *intel-env
-        run: *intel-start
+        env: *mac-env
+        run: *mac-start
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -647,7 +731,14 @@ jobs:
           for bin in wpmmcc-dev wpmmcc-dev-mcp wpmmcc-cloud-api wpmmcc-desktop; do
             test -x "target/x86_64-apple-darwin/debug/$bin"
           done
+      - name: Precompile recovery and demo tests
+        run: cargo test --locked --target x86_64-apple-darwin -p wpmmcc-core-bus --lib --no-run
+      - name: Verify Fit, Skills, recovery and demos
+        env:
+          CARGO_BUILD_TARGET: x86_64-apple-darwin
+        run: python scripts/verify-core-product-gaps-e2e.py --bin-dir target/x86_64-apple-darwin/debug
       - name: Verify both real Compose deliveries
+        if: ${{ !cancelled() && env.DOCKER_HOST != '' }}
         run: |
           unset DOCKER_CONTEXT
           export TMPDIR="$RUNNER_TEMP/wpmmcc-docker-work"
@@ -655,8 +746,8 @@ jobs:
             --profile recheck-docker-darwin-x64 --with-containers
       - name: Stop the disposable engine
         if: always()
-        env: *intel-env
-        run: *intel-stop
+        env: *mac-env
+        run: *mac-stop
 
   summarize:
     name: Confirm 6/6 client+portal green

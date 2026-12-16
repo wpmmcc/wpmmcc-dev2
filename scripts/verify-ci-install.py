@@ -32,9 +32,11 @@ def install(bundle: Path, work: Path) -> Path:
     if sys.platform == "linux":
         deb, = bundle.glob("deb/*.deb")
         subprocess.run(["sudo", "-n", "dpkg", "-i", deb], check=True, timeout=180)
-        files = subprocess.check_output(["dpkg-deb", "--contents", deb], text=True)
+        package = subprocess.check_output(["dpkg-deb", "--field", deb, "Package"], text=True).strip()
+        files = subprocess.check_output(["dpkg-query", "--listfiles", package], text=True).splitlines()
+        print("Installed commands:", [p for p in files if p.startswith("/usr/bin/")], flush=True)
         for name in ("wpmmcc-desktop", "wpmmcc-dev", "wpmmcc-dev-mcp"):
-            if not any(line.endswith(f" ./usr/bin/{name}") for line in files.splitlines()):
+            if f"/usr/bin/{name}" not in files or not os.access(f"/usr/bin/{name}", os.X_OK):
                 raise RuntimeError(f"Missing packaged executable: {name}")
         return Path("/usr/bin")
     raise RuntimeError("Unexpected hosted OS")

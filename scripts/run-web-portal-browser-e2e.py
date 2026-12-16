@@ -1033,7 +1033,14 @@ class PortalBrowserE2E:
         if not host.startswith(("unix://", "npipe://")):
             raise RuntimeError("Portal L-C fixture requires a local Docker engine")
         env["DOCKER_HOST"] = host
-        base = [str(cli), "--json", "--profile", "portal-fixture"]
+        # Rust dirs::home_dir uses the Windows known folder, not the child's USERPROFILE.
+        profile_name = "portal-" + secrets.token_hex(8)
+        profile_root = Path.home() if os.name == "nt" else home
+        profile_dir = profile_root / f".wpmmcc-dev-{profile_name}"
+        projects_dir = profile_root / f"wpmmcc-projects-{profile_name}"
+        if profile_dir.exists() or projects_dir.exists():
+            raise RuntimeError("Disposable fixture profile already exists")
+        base = [str(cli), "--json", "--profile", profile_name]
         owner = subprocess.Popen(
             [*base, "__owner"],
             env={**env, "WPMMCC_TEMPLATE_VALIDATION_SIGNING_KEY_PKCS8_B64": self.validation_pkcs8},
@@ -1041,9 +1048,9 @@ class PortalBrowserE2E:
         )
         try:
             deadline = time.monotonic() + 12
-            while not (home / ".wpmmcc-dev-portal-fixture" / "daemon.json").is_file():
+            while not (profile_dir / "daemon.json").is_file():
                 if owner.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError("Isolated CLI Owner did not start")
+                    raise RuntimeError(f"Isolated CLI Owner did not start (exit={owner.poll()})")
                 time.sleep(0.08)
 
             def cli_call(*args: str) -> dict:
@@ -1080,8 +1087,20 @@ class PortalBrowserE2E:
                 assert not any(row["passed"] for row in denied["bundle"]["smoke_results"])
             return package, evidence
         finally:
-            owner.terminate()
-            owner.wait(timeout=15)
+            try:
+                if owner.poll() is None and (profile_dir / "daemon.json").is_file():
+                    ATTESTATION["stop_fixture_owner"](profile_dir / "daemon.json")
+                elif owner.poll() is None:
+                    owner.terminate()
+                owner.wait(timeout=15)
+            finally:
+                if owner.poll() is None:
+                    owner.kill()
+                    owner.wait(timeout=10)
+                if os.name == "nt":
+                    for directory in (profile_dir, projects_dir):
+                        if directory.exists():
+                            shutil.rmtree(directory)
 
     def _verify_fixture(self, package: Path, evidence: Path, slug: str, version: str, level: str) -> None:
         bundle = json.loads(evidence.read_text(encoding="utf-8"))

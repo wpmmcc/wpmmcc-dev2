@@ -93,7 +93,12 @@ def command(wsl: str, stage: str, *args: str, timeout: float = 75, payload: byte
         raise Blocked(f"{stage}: could not launch wsl.exe") from None
     output = decode(result.stdout)
     if result.returncode:
-        codes = sorted({code[:48] for code in ERROR_CODE.findall(output + "\n" + decode(result.stderr))})[:4]
+        message = output + "\n" + decode(result.stderr)
+        codes = sorted({code[:48] for code in ERROR_CODE.findall(message)})[:4]
+        if not codes:
+            hints = ("virtualization", "virtual machine platform", "not supported", "not installed",
+                     "access is denied", "not enabled", "not found", "requires an update", "invalid argument")
+            codes = [hint for hint in hints if hint in message.lower()][:3]
         raise Blocked(f"{stage}: exit {result.returncode}, codes: {', '.join(codes) or 'none'}")
     return output
 
@@ -183,7 +188,17 @@ def docker_probe(wsl: str, name: str) -> None:
         return docker(stage, "compose", "--project-name", project, "--file",
                       f"{DOCKER_DIR}/project/compose.yaml", *args, **options)
 
-    if guest("read WSL networking mode", "/usr/bin/wslinfo", "--networking-mode").lower() != "nat":
+    # Minimal imported rootfs images may lack the wslinfo link to WSL's multicall init.
+    mode = guest("read WSL networking mode", "/bin/sh", "-eu", "-c", """
+        for tool in /usr/bin/wslinfo /usr/lib/wsl/wslinfo /usr/lib/wsl/lib/wslinfo; do
+            if [ -x "$tool" ]; then exec "$tool" --networking-mode; fi
+        done
+        test -x /init
+        dir=$(mktemp -d)
+        ln -s /init "$dir/wslinfo"
+        exec "$dir/wslinfo" --networking-mode
+    """)
+    if mode.lower() != "nat":
         raise Blocked("read WSL networking mode: expected NAT; will not change WSL settings")
     guest("prepare pinned BusyBox fixture", "/bin/sh", "-eu", "-s", "--", token, f"wp{token[:12]}", payload=FIXTURE)
     guest("install signed Alpine v3.23 Docker packages", "/sbin/apk", "add", "--no-cache",
