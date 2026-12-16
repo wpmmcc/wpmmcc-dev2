@@ -26,6 +26,7 @@ on:
           - windows-x64-delivery
           - darwin-x64-docker
           - darwin-arm64-docker
+          - darwin-arm64-client
           - linux-install
           - windows-arm64-wsl2
   schedule:
@@ -94,7 +95,8 @@ jobs:
             target: x86_64-apple-darwin
             tauri_args: --target x86_64-apple-darwin --bundles app,dmg
             platform: darwin-x64
-          - name: darwin-arm64
+          - &darwin-arm64
+            name: darwin-arm64
             os: macos-15
             target: aarch64-apple-darwin
             tauri_args: --target aarch64-apple-darwin --bundles app,dmg
@@ -387,6 +389,23 @@ jobs:
             target/${{ matrix.target }}/release/bundle/
           if-no-files-found: warn
           retention-days: 14
+
+  darwin-arm64-client:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'darwin-arm64-client'
+    name: darwin-arm64 full client and delivery recheck
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - *darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env: *client-env
+    steps: *client-steps
 
   linux-install:
     if: github.event_name == 'workflow_dispatch' && inputs.scope == 'linux-install'
