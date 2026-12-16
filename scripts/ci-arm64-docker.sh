@@ -37,7 +37,7 @@ ip link set eth0 up
 ip addr add 10.0.2.15/24 dev eth0
 # Keep the script off stdin so Compose cannot consume subsequent shell commands.
 cat > /guest/probe.sh <<'GUEST'
-trap 'rc=$?; printf "\nguest-exit:%s\n" "$rc"; if [ "$rc" != 0 ]; then df -h /; fi' EXIT
+trap 'rc=$?; printf "\nguest-exit:%s\n" "$rc"; if [ "$rc" != 0 ]; then df -h /; df -i /; fi' EXIT
 echo stage:cgroups
 mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
@@ -82,6 +82,8 @@ for image in nginx:1.27-alpine python:3.12-slim postgres:16-alpine; do
     docker load < "/image$index"
     platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
     test "$platform" = linux/arm64
+    df -h /
+    df -i /
     index=$((index+1))
 done
 echo stage:images-verified

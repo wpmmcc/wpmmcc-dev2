@@ -358,6 +358,10 @@ echo {marker}
                               b"filesystem", b"tmpfs", b"/dev/", b"available", b"capacity"))]
             for line in details[-24:]:
                 print("Guest failure detail:", line)
+            raw_lines = [re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]", b"", line).decode("utf-8", errors="replace").strip()
+                         for line in result.stdout.splitlines()]
+            for line in [line for line in raw_lines if line][-50:]:
+                print("Guest output:", line[:400])
             detail = f"; native={server.native_error}" if server.native_error else ""
             raise RuntimeError(f"ARM64 guest probe incomplete: exit={result.returncode}, "
                                f"kernel_started={b'Linux version' in result.stdout}, "
