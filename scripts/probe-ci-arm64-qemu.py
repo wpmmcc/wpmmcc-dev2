@@ -370,6 +370,8 @@ echo {marker}
             required.extend([b"stage:daemon-stopped", b"guest-exit:0", b"init-exit:0"])
         if mode in ("portal", "delivery"):
             required.append(b"stage:native-cleanup-check")
+        if mode == "delivery":
+            required.extend([b"stage:fixture-exec", b"stage:delivery-unmounted"])
         native_error = server.native_error if docker else None
         if result.returncode or not all(item in lines for item in required) or native_error:
             output = (result.stdout.rsplit(b"stage:", 1)[-1] + result.stderr).lower()
@@ -377,7 +379,9 @@ echo {marker}
                      "connection refused", "permission denied", "no such package", "no such file",
                      "unable to select packages", "untrusted signature", "no space left", "not found",
                      "operation not permitted", "failed to start daemon", "failed to mount", "timeout",
-                     "read-only file system", "not supported", "unable to lock", "cannot connect")
+                     "read-only file system", "not supported", "unable to lock", "cannot connect",
+                     "switch_root", "setns", "exec failed", "runc", "cgroup", "namespace", "/proc/",
+                     "/dev/fd", "/dev/pts", "chdir", "executable file", "mountpoint")
             print("Guest diagnostics:", [hint for hint in hints if hint.encode() in output])
             for line in lines:
                 if re.fullmatch(rb"(?:tmpfs|/dev/vd[a-z]|/delivery)\s+[\d.KMGT\s]+%\s+/(?:var/lib)?", line):

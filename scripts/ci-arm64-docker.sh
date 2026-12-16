@@ -48,6 +48,11 @@ mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t cgroup2 none /sys/fs/cgroup
+if [ @DELIVERY@ = 1 ]; then
+    for link in fd:self/fd stdin:self/fd/0 stdout:self/fd/1 stderr:self/fd/2; do
+        test -L "/dev/${link%%:*}" || ln -s "/proc/${link#*:}" "/dev/${link%%:*}"
+    done
+fi
 echo stage:signed-packages
 cat > /etc/apk/repositories <<'REPOS'
 @REPO@/main
@@ -144,6 +149,15 @@ printf '\nstage:verify-arch\n'
 test "$arch" = aarch64
 printf '\nstage:http-up\n'
 docker compose up -d --no-build --pull never http
+if [ @DELIVERY@ = 1 ]; then
+    printf '\nstage:fixture-exec\n'
+    container=$(docker compose ps -q http)
+    if ! docker exec "$container" /bin/busybox uname -m >/tmp/exec-result 2>&1; then
+        cat /tmp/exec-result
+        exit 1
+    fi
+    test "$(cat /tmp/exec-result)" = aarch64
+fi
 binding=$(docker compose port http 8080)
 test "$binding" = 127.0.0.1:18080
 printf '\nstage:windows-http\n'
@@ -178,5 +192,14 @@ fi
 test "$relay_failed" = 0
 test "$control" = stop
 GUEST
+if [ @DELIVERY@ = 1 ]; then
+    # Keep PID 1 and the container runtime in the same root for namespace entry.
+    cat > /guest/ci-start <<'START'
+trap 'printf "\ninit-exit:%s\n" "$?"; /bin/busybox poweroff -f' EXIT
+/bin/sh -eu /probe.sh </dev/null
+printf '\n%s\n' '@MARKER@'
+START
+    exec /bin/busybox switch_root /guest /bin/sh -eu /ci-start
+fi
 chroot /guest /bin/sh -eu /probe.sh </dev/null
 printf '\n%s\n' '@MARKER@'
