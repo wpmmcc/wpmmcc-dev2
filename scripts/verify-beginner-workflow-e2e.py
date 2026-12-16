@@ -2968,20 +2968,40 @@ class BeginnerWorkflowE2ERunner:
                 source = path.read_text(encoding="utf-8")
                 mapping = "${APP_PORT:-8080}:8080"
                 assert_true(source.count(mapping) == 1, "Unexpected delivery port declaration")
+                if self.guest_docker:
+                    # WSL's isolated daemon has no default bridge. Both fixture builds are offline.
+                    build_key = "    build:\n"
+                    assert_true(source.count(build_key) == 2, "Expected API and web build contexts")
+                    source = source.replace(build_key, build_key + "      network: none\n")
                 path.write_text(source.replace(mapping, "127.0.0.1:" + mapping), encoding="utf-8")
                 config = subprocess.run([*base_compose, "config", "--format", "json"], cwd=unpack_dir,
                                         capture_output=True, check=True, timeout=30)
                 services = json.loads(config.stdout)["services"]
+                if self.guest_docker:
+                    assert_true(all(services[key]["build"]["network"] == "none" for key in ("api", "web")),
+                                "WSL image build unexpectedly requires a network")
                 ports = [(name, p["host_ip"], int(p["published"]), p["target"], p["protocol"])
                          for name, service in services.items() for p in service.get("ports", [])]
                 assert_true(ports == [("web", "127.0.0.1", live_port, 8080, "tcp")], "Unsafe Compose ports")
+
+            def compose_failure(phase: str, result: subprocess.CompletedProcess) -> str:
+                output = (result.stdout + result.stderr).lower()
+                hints = ("failed to resolve", "load metadata", "no such host", "connection refused",
+                         "i/o timeout", "rate limit", "toomanyrequests", "unauthorized", "x509",
+                         "permission denied", "operation not permitted", "no space left", "not found",
+                         "failed to create network", "network bridge", "failed to solve", "failed to mount",
+                         "failed to compute cache key", "unhealthy", "address already in use", "exit code: 1")
+                tags = ", ".join(hint for hint in hints if hint in output) or "unclassified"
+                return f"D-CONTAINER[{bundle_label}] compose {phase}: rc={result.returncode}, {tags}"
 
             try:
                 separate_build = (hosted and sys.platform == "darwin") or self.guest_docker is not None
                 if separate_build:
                     log(f"[INFO] {bundle_label}: building delivery images on this runner")
-                    subprocess.run([*base_compose, "build"], cwd=unpack_dir, capture_output=True,
-                                   check=True, timeout=900)
+                    build = subprocess.run([*base_compose, "build"], cwd=unpack_dir, capture_output=True,
+                                           text=True, errors="replace", timeout=900)
+                    if build.returncode:
+                        raise AssertionError(compose_failure("build", build))
                     log(f"[INFO] {bundle_label}: starting built services")
                 up_res = subprocess.run(
                     [*base_compose, "up", "-d", "--no-build" if separate_build else "--build"],
@@ -2990,10 +3010,8 @@ class BeginnerWorkflowE2ERunner:
                     text=True,
                     timeout=300,
                 )
-                assert_true(
-                    up_res.returncode == 0,
-                    f"D-CONTAINER[{bundle_label}] `{eng_name} compose up` failed (rc={up_res.returncode})",
-                )
+                if up_res.returncode:
+                    raise AssertionError(compose_failure("up", up_res))
 
                 if hosted:
                     bound = subprocess.check_output([*base_compose, "port", "web", "8080"],
